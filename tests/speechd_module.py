@@ -76,11 +76,9 @@ class Voice(ctypes.Structure):
 class Param(ctypes.Structure):
     _fields_ = [('text', c_uint32), ('phon', c_uint32), ('kind', c_int32), ('value', c_int32)]
 sound = bytearray()
-line = []
 @ctypes.CFUNCTYPE(c_uint32, c_uint32, POINTER(c_int16), c_uint32, ctypes.c_void_p, c_uint32)
 def audio(channel, pcm, n, marks, n_marks):
     sound.extend(ctypes.string_at(pcm, 2 * n))
-    line.append((time.monotonic(), time.process_time(), n, next((k for k in range(n) if abs(pcm[k]) > 31), -1)))
     return 0
 channel, n = c_uint32(), c_int32()
 langs, voices = POINTER(Lang)(), POINTER(Voice)()
@@ -90,7 +88,6 @@ language = [langs[k].id for k in range(n.value)].index(1)
 assert lib.TTSGetVoices(channel, 1, byref(n), byref(voices)) == 0
 voice = [''.join(map(chr, voices[k].name)).split(chr(0))[0] for k in range(n.value)].index(sys.argv[2])
 text = sys.argv[3].encode('utf-16-le')
-t0, c0 = time.monotonic(), time.process_time()
 params = (Param * 2)((0, 0, 12, language), (0, 0, 7, voice))
 assert lib.TTSSpeak(channel, 2, params, len(text) // 2, (c_uint16 * (len(text) // 2)).from_buffer_copy(text)) == 0
 status = (c_int32 * 2)(1, 0)
@@ -98,7 +95,6 @@ end = time.monotonic() + 30
 while status[0] and time.monotonic() < end:
     time.sleep(0.01)
     assert lib.TTSReadStatus(channel, status) == 0
-print(sys.argv[2], ' '.join(f'{1000 * (a - t0):.1f}/{1000 * (b - c0):.1f}/{n}/{k}' for a, b, n, k in line[:14]), file=sys.stderr)
 assert lib.TTSClose(channel) == 0
 assert lib.TTSCloseDown() == 0
 os.fstat(0)  # the program's own files are still open
@@ -264,10 +260,6 @@ def test_library(module, env, sound):
                   trailing_silence(theirs) >= len(theirs) - len(ours),
                   f'{len(ours)} samples, {len(theirs)}, {difference(ours, theirs):.4f} apart '
                   + p.stderr.decode()[-300:])
-        for voice in ('Synthetic Dave', 'Brad', 'Lucy'):  # DEBUG
-            p = subprocess.run([sys.executable, '-c', LIBRARY, library, voice, 'Button 3.'], capture_output=True, timeout=60,
-                               env=dict(env, XDG_CONFIG_HOME=folder), stdin=subprocess.DEVNULL)
-            print(p.returncode, p.stderr.decode())
 
 
 def test_languages(all_voices, voices, say):
@@ -298,21 +290,28 @@ def test_languages(all_voices, voices, say):
 
 def test_times(m, say, long_text):
     """How soon a message is heard, ends and stops, and what is sent of silence."""
-    first, sizes, tails, sets = [], [], [], []
-    for k in range(40):
-        t = time.monotonic()
-        m.set(synthesis_voice='Brad' if k % 2 else 'NULL')
-        sets.append(1000 * (time.monotonic() - t))
-        t = time.monotonic()
-        m.ask('SPEAK', f'<speak>Button {k}.</speak>')
-        ev, pcm, rate = m.events()
-        sent = [e for e in ev if e[1] == 'audio']
-        first.append(1000 * (sent[0][0] - t))
-        sizes.append(sent[0][2])
-        tails.append(1000 * trailing_silence(pcm) / rate)
+    sizes, tails, sets, late = [], [], [], []
+    for kind, voice in (('recorded', 'Brad'), ('compact', 'Brad Compact'), ('synthetic', 'Synthetic Dave')):
+        first = []
+        for k in range(24):
+            t = time.monotonic()
+            m.set(synthesis_voice=voice)
+            sets.append(1000 * (time.monotonic() - t))
+            t = time.monotonic()
+            m.ask('SPEAK', f"<speak>{('Button', 'Link', 'Please', 'Check box')[k % 4]} {k}.</speak>")
+            ev, pcm, rate = m.events()
+            sent = [e for e in ev if e[1] == 'audio']
+            first.append(1000 * (sent[0][0] - t))
+            sizes.append(sent[0][2])
+            tails.append(1000 * trailing_silence(pcm) / rate)
+            heard = 0
+            for at, _, n in sent:  # each piece comes before the ones before it have been heard
+                late.append(1000 * (at - sent[0][0] - heard / rate))
+                heard += n
+        check(f'the first sound of a {kind} voice is soon', measured(f'first sound of a message, a {kind} voice', first) < 60)
     check('the first event is small', max(sizes) <= 256, f'at most {max(sizes)} samples')
     check('little silence after the last sound', max(tails) <= 50, f'at most {max(tails):.0f} ms')
-    check('the first sound is soon', measured('first sound of a message', first) < 100)
+    check('the sound comes faster than it is heard', max(late) < 20, f'at most {max(late):.0f} ms late')
     check('SET takes no time', measured('SET with nothing changed', sets) < 20)
     stops = []
     for k in range(30):
@@ -536,7 +535,7 @@ def test_exceptions(module, env, home, sound):
     command('en-US', '--add', 'zor', 'banana', code=2, err='has a pronunciation already')
     command('en-US', '--add', 'zor', 'apple', 'anywhere')
     command('en-US', '--remove', 'zor', code=2, err='ZOR has 2 pronunciations.')
-    command('en-US', '--add', 'glizor', '_QXJ', out='is no phoneme of US English')
+    command('en-US', '--add', 'glizor', '_CB', out='_CB is no phoneme of US English')
     for tag in SENTENCES:
         c, o, e = run(module, env, '--exceptions', tag, '--phonemes')
         lines = [x for x in o.splitlines() if x.startswith('_')]
@@ -640,8 +639,11 @@ def main():
         return replies, events, pcm, rate, t
 
     def sound(text, **settings):
-        """A message's sound, said by Brad unless the settings say otherwise, once every reply is right."""
+        """A message's sound, said by Brad unless the settings say otherwise, once every reply is right. How a
+        phrase begins depends on how the two before it ended, so the same two are said before each."""
         settings.setdefault('synthesis_voice', 'Brad')
+        for _ in range(2):
+            say('<speak>Yes.</speak>', **settings)
         replies, events, pcm, rate, t = say(f'<speak>{text}</speak>', **settings)
         if names(events) != ['begin', 'end']:
             check(f'a message of {text}', False, f'{replies} {names(events)}')

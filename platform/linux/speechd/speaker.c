@@ -10,7 +10,7 @@
  * there: a mark, a break's silence, the end.
  *
  * What is heard comes as soon as it can: the engine hands over a message's first
- * sound in a small buffer, the silence before it is not sent, and silence after
+ * sound in small buffers, the silence before it is not sent, and silence after
  * a sound is held back until more sound follows, so that a message ends soon
  * after its last sound.
  *
@@ -43,11 +43,12 @@
 #define QUEUE_MS 1000      /* the sound the queue holds before the engine must wait */
 #define HURRY_MS 200       /* of a message's start the engine makes at once, not a buffer at each of its ticks */
 #define START_MS 5         /* the sound there must be before the first is sent */
-#define FIRST_SAMPLES 256  /* the engine's first buffer, and the most in a message's first event */
+#define FIRST_SAMPLES 256  /* the engine's buffers for as long, and the most in a message's first event */
 #define TAIL_MS 40         /* the silence left after a message's last sound */
 #define HOLD_MS 2000       /* the most silence held back */
 #define SILENCE 31         /* a sample no louder than this is silence (32767 >> 10, as NVDA's player counts it) */
 #define SEND_SAMPLES 4096  /* the most in one event, to which they double from the first */
+#define QUIET_MS 100       /* nothing from the engine for so long: it is asked whether it still talks */
 #define LOST_MS 3000       /* the engine says nothing of a message it took: it is over */
 #define FIRST_GROUP 0x10000
 
@@ -71,6 +72,7 @@ static struct {
     sd_utterance *u; /* the message being said, until its last event is sent */
     int go;          /* the reply is sent: its events may follow */
     int dropping;    /* what the engine hands over is not wanted */
+    int whole;       /* the message's end is in the queue, or was */
     int stop, pause, quit;
     block *first, **last;
     int32_t queued;
@@ -108,8 +110,11 @@ static uint32_t OO_STDCALL on_audio(uint32_t channel, int16_t *pcm, uint32_t n, 
         b->n_marks = 0;
         b->marks = (oo_mark *)(((uintptr_t)(b->pcm + n) + 7) & ~(uintptr_t)7);
         if (n) memcpy(b->pcm, pcm, n * sizeof *pcm);
-        for (k = 0; k < n_marks; ++k)
-            if (marks[k].type == MARK_INDEX) b->marks[b->n_marks++] = marks[k];
+        for (k = 0; k < n_marks; ++k) {
+            if (marks[k].type != MARK_INDEX) continue;
+            b->marks[b->n_marks++] = marks[k];
+            if ((uint32_t)marks[k].value >= g.u->actions[g.u->n_actions - 1].group) g.whole = 1;
+        }
         *g.last = b;
         g.last = &b->next;
         g.queued += b->samples;
@@ -135,6 +140,7 @@ static void queue_clear(void)
     g.queued = 0;
 }
 
+/* The engine holds the channel while it makes sound, so this waits for it. */
 static int engine_talking(void)
 {
     int32_t status[2] = {1, 0};
@@ -331,10 +337,10 @@ static ending say(const sd_utterance *u)
 
         pthread_mutex_lock(&g.lock);
         while (!g.stop && !g.quit) {
-            const int ms = end_seen ? 1 : 5;
+            const int ms = end_seen ? 1 : QUIET_MS;
             struct timespec until;
             int r;
-            if (g.first && (started || end_seen || g.queued >= samples_in(START_MS))) break;
+            if (g.first && (started || g.whole || g.queued >= samples_in(START_MS))) break;
             until = in_ms(ms);
             r = pthread_cond_timedwait(&g.changed, &g.lock, &until);
             if (!r) continue;
@@ -464,7 +470,7 @@ const char *sd_speaker_open(void)
     pthread_cond_init(&g.changed, &a);
     pthread_condattr_destroy(&a);
     oo_engine_load();
-    oo_output_first_buffer(FIRST_SAMPLES);
+    oo_output_small_buffers(FIRST_SAMPLES, HURRY_MS);
     failed = engine_open();
     if (failed) return failed;
     if (pthread_create(&g.sender, NULL, sender, NULL)) return "No thread for the sound";
@@ -503,7 +509,7 @@ int sd_speaker_say(const char *data, sd_type type, const sd_settings *settings)
     while (g.u) pthread_cond_wait(&g.changed, &g.lock); /* the last message's end */
     queue_clear();
     g.u = u;
-    g.go = g.stop = g.pause = g.dropping = 0;
+    g.go = g.stop = g.pause = g.dropping = g.whole = 0;
     g.had = 0;
     pthread_mutex_unlock(&g.lock);
 

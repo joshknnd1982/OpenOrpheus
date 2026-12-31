@@ -29,13 +29,30 @@ static int takes_long_block(const oo_channel *ch, int32_t n)
     return 1;
 }
 
-/* OpenOrpheus's own: the sound in the first buffer of what is said after a
- * silence, 0 for the original's (output.h). */
-static int32_t g_first_buffer;
+/* OpenOrpheus's own: how full the first buffers of what is said after a silence
+ * get, 0 for the original's, how much sound they are, and how much of it is
+ * still to come (output.h). */
+static int32_t g_small_buffer, g_small_ms, g_small_left;
 
-void oo_output_first_buffer(int32_t samples)
+void oo_output_small_buffers(int32_t samples, int32_t ms)
 {
-    g_first_buffer = samples > FIRST_BLOCK && samples < LATER_BLOCKS ? samples : 0;
+    g_small_buffer = samples > FIRST_BLOCK && samples < LATER_BLOCKS ? samples : 0;
+    g_small_ms = ms;
+}
+
+/* A block longer than a small buffer goes into an empty one, as it would into
+ * one of the original's. */
+static int32_t room_for_block(const oo_channel *ch)
+{
+    return g_small_buffer && ch->capacity == g_small_buffer && !ch->out_count ? LATER_BLOCKS : ch->capacity;
+}
+
+/* the room there is once a block is taken */
+static int32_t next_capacity(const oo_channel *ch)
+{
+    if (!g_small_buffer) return LATER_BLOCKS;
+    if (ch->capacity == FIRST_BLOCK) g_small_left = oo_imul32(oo_engine_rate(), g_small_ms) / 1000;
+    return g_small_left > 0 ? g_small_buffer : LATER_BLOCKS;
 }
 
 /* A3s.dll 0x23406AA0 */
@@ -44,9 +61,10 @@ int oo_channel_emit(oo_channel *ch, const int16_t *in, int32_t n)
     OO_COVER("channel_emit");
     /* parameter 8 is Volume (percent); compared unsigned below, as the original does */
     int32_t vol = oo_imul32(ch->synth->params[8], ch->volume_scale) / 100;
+    const int32_t room = room_for_block(ch);
     int32_t i;
 
-    if ((n > ch->capacity || oo_add32(ch->out_count, n) > ch->capacity) && !takes_long_block(ch, n)) return 0;
+    if ((n > room || oo_add32(ch->out_count, n) > room) && !takes_long_block(ch, n)) return 0;
     if (oo_add32(ch->pending_count, ch->mark_count) > OO_MAX_MARKS) return 0;
 
     /* attach the pending events at the current position */
@@ -65,12 +83,7 @@ int oo_channel_emit(oo_channel *ch, const int16_t *in, int32_t n)
         ch->mark_count = m + 1;
     }
     ch->pending_count = 0;
-    if (!g_first_buffer)
-        ch->capacity = LATER_BLOCKS;
-    else if (ch->capacity == FIRST_BLOCK)
-        ch->capacity = g_first_buffer;
-    else if (ch->capacity != g_first_buffer)
-        ch->capacity = LATER_BLOCKS;
+    ch->capacity = next_capacity(ch);
 
     if ((uint32_t)vol == 0) {
         for (; n; --n) ch->out[ch->out_count++] = 0;
@@ -96,9 +109,9 @@ int oo_channel_emit(oo_channel *ch, const int16_t *in, int32_t n)
 
 static int taken(oo_channel *ch)
 {
+    g_small_left -= g_small_left > 0 ? ch->out_count : 0;
     ch->out_count = 0;
     ch->mark_count = 0;
-    if (g_first_buffer && ch->capacity == g_first_buffer) ch->capacity = LATER_BLOCKS;
     return 1;
 }
 
