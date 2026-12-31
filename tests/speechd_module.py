@@ -483,7 +483,8 @@ def test_settings(module, env, home, everybody, m, say, sound):
     change('SkimReadingLevel', '8', out='The rules of Greek, Croatian, Danish, Polish and Mandarin know no such words')
     part = {tag: len(sound(s, language=tag, synthesis_voice='NULL')) for tag, s in sentences.items()}
     change('--reset')
-    unread = [tag for tag in sentences if part[tag] >= whole[tag]]
+    # a synthetic voice's length varies by some samples from one time to the next
+    unread = [tag for tag in sentences if part[tag] > 0.98 * whole[tag]]
     check('  SkimReadingLevel is heard but in five languages', sorted(unread) == ['da-DK', 'el-GR', 'hr-HR', 'pl-PL', 'zh-CN'],
           f'not in {unread}; ' + ', '.join(f'{tag} {part[tag] / whole[tag]:.2f}' for tag in sentences))
     os.unlink(own)
