@@ -65,7 +65,9 @@ int oo_channel_emit(oo_channel *ch, const int16_t *in, int32_t n)
         ch->mark_count = m + 1;
     }
     ch->pending_count = 0;
-    if (ch->capacity == FIRST_BLOCK && g_first_buffer)
+    if (!g_first_buffer)
+        ch->capacity = LATER_BLOCKS;
+    else if (ch->capacity == FIRST_BLOCK)
         ch->capacity = g_first_buffer;
     else if (ch->capacity != g_first_buffer)
         ch->capacity = LATER_BLOCKS;
@@ -96,7 +98,7 @@ static int taken(oo_channel *ch)
 {
     ch->out_count = 0;
     ch->mark_count = 0;
-    if (ch->capacity == g_first_buffer) ch->capacity = LATER_BLOCKS;
+    if (g_first_buffer && ch->capacity == g_first_buffer) ch->capacity = LATER_BLOCKS;
     return 1;
 }
 

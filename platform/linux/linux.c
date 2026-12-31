@@ -137,6 +137,7 @@ void oo_plat_lock(void *lock) { pthread_mutex_lock((pthread_mutex_t *)lock); }
 void oo_plat_unlock(void *lock) { pthread_mutex_unlock((pthread_mutex_t *)lock); }
 
 typedef struct oo_semaphore {
+    int kind; /* OO_HANDLE_SEMAPHORE */
     pthread_mutex_t lock;
     pthread_cond_t free;
     int count; /* 0 or 1 */
@@ -146,9 +147,19 @@ void *oo_plat_semaphore_new(void)
 {
     oo_semaphore *const s = (oo_semaphore *)calloc(1, sizeof *s);
     if (!s) return NULL;
+    s->kind = OO_HANDLE_SEMAPHORE;
     pthread_mutex_init(&s->lock, NULL);
     condition_init(&s->free);
     return s;
+}
+
+/* The engine lets it go with oo_plat_close (files.c), as Windows's handles. */
+void oo_linux_semaphore_delete(void *semaphore)
+{
+    oo_semaphore *const s = (oo_semaphore *)semaphore;
+    pthread_cond_destroy(&s->free);
+    pthread_mutex_destroy(&s->lock);
+    free(s);
 }
 
 int32_t oo_plat_semaphore_release(void *semaphore)

@@ -56,6 +56,11 @@ void oo_linux_settings_forget(void);
  * neither, a comment or an empty line. */
 int oo_linux_settings_line(char *line, char **name, char **value);
 
+/* What oo_plat_close closes, by the int each starts with: files and mappings of
+ * them (files.c), and semaphores (linux.c). */
+enum { OO_HANDLE_FILE, OO_HANDLE_MAPPING, OO_HANDLE_SEMAPHORE };
+void oo_linux_semaphore_delete(void *semaphore);
+
 /* 1 while the engine's thread runs (linux.c). */
 int oo_linux_engine_running(void);
 

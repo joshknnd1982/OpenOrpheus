@@ -216,20 +216,20 @@ static int host_path(const uint16_t *path, char out[PATH_MAX])
 /* ---- handles: files, and mappings of them ---- */
 
 typedef struct oo_handle {
-    int mapping; /* 0 a file, 1 a mapping of one */
+    int kind; /* OO_HANDLE_FILE, or OO_HANDLE_MAPPING of one: first, as in every handle */
     int fd;
     size_t size;                  /* a mapping's */
     char *target, *temporary;     /* a file being written: its name, and the one it has until it is closed */
 } oo_handle;
 
-static oo_handle *handle_new(int mapping, int fd, size_t size)
+static oo_handle *handle_new(int kind, int fd, size_t size)
 {
     oo_handle *const h = (oo_handle *)calloc(1, sizeof *h);
     if (!h) {
         close(fd);
         return NULL;
     }
-    h->mapping = mapping;
+    h->kind = kind;
     h->fd = fd;
     h->size = size;
     return h;
@@ -248,7 +248,7 @@ void *oo_plat_open(const uint16_t *path)
         close(fd);
         return OO_NO_HANDLE;
     }
-    h = handle_new(0, fd, 0);
+    h = handle_new(OO_HANDLE_FILE, fd, 0);
     return h ? (void *)h : OO_NO_HANDLE;
 }
 
@@ -265,7 +265,7 @@ void *oo_plat_create(const uint16_t *path)
     fd = mkstemp(temporary);
     if (fd < 0) return OO_NO_HANDLE;
     fcntl(fd, F_SETFD, FD_CLOEXEC);
-    h = handle_new(0, fd, 0);
+    h = handle_new(OO_HANDLE_FILE, fd, 0);
     if (h) {
         h->target = strdup(p);
         h->temporary = strdup(temporary);
@@ -331,7 +331,7 @@ void *oo_plat_map(void *file)
     int fd;
     if (fstat(((oo_handle *)file)->fd, &st) || st.st_size <= 0) return NULL;
     fd = fcntl(((oo_handle *)file)->fd, F_DUPFD_CLOEXEC, 0);
-    return fd < 0 ? NULL : handle_new(1, fd, (size_t)st.st_size);
+    return fd < 0 ? NULL : handle_new(OO_HANDLE_MAPPING, fd, (size_t)st.st_size);
 }
 
 /* The views, with their sizes, which munmap wants and the engine does not say. */
@@ -385,6 +385,10 @@ void oo_plat_close(void *handle)
 {
     oo_handle *const h = (oo_handle *)handle;
     if (!h || handle == OO_NO_HANDLE) return;
+    if (h->kind == OO_HANDLE_SEMAPHORE) {
+        oo_linux_semaphore_delete(handle);
+        return;
+    }
     if (h->temporary) {
         /* mkstemp made it the user's only: as any other file of theirs */
         const mode_t mask = umask(0);

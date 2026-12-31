@@ -56,6 +56,7 @@ add_dependencies(speechd_test openorpheus_data)
 add_test(NAME speechd_test COMMAND speechd_test)
 add_test(NAME speechd_module COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/speechd_module.py
                                      $<TARGET_FILE:sd_openorpheus>)
+add_test(NAME linux_corpus COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/linux_corpus.py ${CMAKE_BINARY_DIR})
 
 # Where Speech Dispatcher looks for modules: a user's own folder (since 0.11),
 # or the one it was built with, which its package names.
