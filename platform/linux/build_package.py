@@ -25,7 +25,8 @@ NAME = 'OpenOrpheus-Linux'
 GLIBC = '2.28'
 MACHINES = {'x86_64': 'x86_64-linux-gnu', 'aarch64': 'aarch64-linux-gnu', 'i386': 'x86-linux-gnu'}
 LAYER = ['platform/linux/files.c', 'platform/linux/linux.c', 'src/engine/globals.c', 'src/engine/openorpheus.c']
-MODULE = ['platform/linux/speechd/' + f for f in ('module.c', 'voices.c', 'text.c', 'speaker.c')]
+MODULE = ['platform/linux/speechd/' + f for f in ('module.c', 'voices.c', 'text.c', 'speaker.c', 'changes.c',
+                                                   'commands.c', 'settings.c', 'uservoices.c', 'exceptions.c')]
 LIBRARY = ['platform/linux/exports.c']
 FLAGS = ['-std=c11', '-O2', '-flto', '-fPIC', '-fvisibility=hidden', '-D_FILE_OFFSET_BITS=64', '-Wall', '-Wextra', '-Isrc', '-Iinclude',
          '-Iplatform/linux', '-Iplatform/linux/speechd']
@@ -46,9 +47,11 @@ Then log out and in again, and choose openorpheus as the speech synthesizer in O
 
 spd-say -o openorpheus Hello
 
+In a terminal, openorpheus-settings changes its settings, openorpheus-voices makes voices of your own, and openorpheus-exceptions has words said as you want them. Each tells more with --help.
+
 To take it away again, run ./install.sh --uninstall.
 
-Its settings, the library for other programs (in the lib folder of each computer's folder in bin) and everything else are described in docs/linux.md at https://github.com/RetroBunn/OpenOrpheus.
+The library for other programs (in the lib folder of each computer's folder in bin) and everything else are described in docs/linux.md at https://github.com/RetroBunn/OpenOrpheus.
 """
 
 

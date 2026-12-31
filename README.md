@@ -20,7 +20,7 @@ OpenOrpheus starts from an exact copy of Orpheus 3.06 and improves on it. These 
 - There is a 64-bit engine as well as a 32-bit one. Orpheus 3.06 is 32-bit only.
 - An add-on for NVDA 2019.3 and later makes it one of NVDA's synthesizers (`docs/nvda.md`), and puts its configuration program, where you make and change voices, in NVDA's Tools menu. The rate and pitch sliders reach the engine's whole ranges, from a tenth of the normal speed to ten times it and from 50 Hz to 500 Hz. The inflection slider has its whole range too, and moves to each voice's own setting when you choose the voice. You can go through the languages in the settings ring without waiting at each new one while NVDA loads its symbols.
 - Its voices are SAPI 5 voices for both 32-bit and 64-bit programs, and the installer asks which languages you want (`docs/sapi.md`). Orpheus 3.06's SAPI 5 voices work only in 32-bit programs. You can install the two side by side, as they share no names, files or registry entries.
-- It speaks on Linux too, on PCs and ARM computers, as a module of Speech Dispatcher, which Orca and other programs use for speech (`docs/linux.md`). Orpheus 3.06 is for Windows only. The voices, the languages and the sound are the same as on Windows. The releases do not have it yet, so for now you build it from its source.
+- It speaks on Linux too, on PCs and ARM computers, as a module of Speech Dispatcher, which Orca and other programs use for speech (`docs/linux.md`). Orpheus 3.06 is for Windows only. The voices, the languages and the sound are the same as on Windows, and commands in a terminal change the settings, make voices of your own and set how words are said. The releases do not have it yet, so for now you build it from its source.
 - On Windows it plays on any output device, listed by its Windows name, and follows the default device when that changes.
 - It can deliver its speech at 44100 Hz as well as the original's rates, for programs and devices that work at that rate. The default is still 22050 Hz, and the voices sound the same at either.
 - It keeps the settings you make in its configuration program. The original engine looks for its settings in the wrong place, and always runs on its defaults.
@@ -278,6 +278,37 @@ The engine is fully decompiled into portable C, except for the original's licens
 The reference corpus has 320 cases, which cover every language and parameter. With all the decompiled functions in place, its output matches the original's in every case. The hashes are in `tests/reference.tsv`; see `tests/README.md`. `tests/unit/orig_compare.c` compares the code the corpus can't reach with the original's own code, on random inputs.
 
 The original does its arithmetic on the x87 floating-point unit. The C model of it is verified against the hardware and gives identical results on MSVC x86 and GCC x64, and the C runtime's `exp`, `cos` and `pow` are ported exactly.
+
+## Sona Linux and NixOS
+
+OpenOrpheus speaks on [Sona Linux](https://www.sonalinux.com) and NixOS (64-bit PCs) through Speech Dispatcher, so Linda, Orca and Fenrir can use it.
+
+1. From the release named "Sona Linux and NixOS" on the [releases page](https://github.com/joshknnd1982/OpenOrpheus/releases), download `openorpheus-1.1-unstable-2026-12-24-x86_64-linux.nix-closure.xz` and `openorpheus-1.1-unstable-2026-12-24-x86_64-linux.store-path.txt`.
+2. In a terminal, in the folder with both files:
+
+   ```sh
+   xz -dc openorpheus-1.1-unstable-2026-12-24-x86_64-linux.nix-closure.xz | sudo nix-store --import
+   nix profile add $(cat openorpheus-1.1-unstable-2026-12-24-x86_64-linux.store-path.txt)
+   openorpheus-voice-setup
+   ```
+
+   Instead of the last command you can use the new menu entry, "Set up the OpenOrpheus voice".
+
+3. Choose the voice in Sona Manager, Speech, or try it: `spd-say -o openorpheus hello`
+
+`openorpheus-voice-setup --remove` takes the voice out again.
+
+Fenrir, the screen reader of the text consoles, runs as root and has a Speech Dispatcher of its own. `openorpheus-voice-setup --console` adds the voice there too; it asks for your password. On NixOS, [nixos-module.nix](nixos-module.nix) adds the voice for everybody on the computer.
+
+Rate, pitch, volume, voice and language are set in the screen reader. The engine's own settings have a command, and a change is heard in the next words spoken:
+
+```sh
+openorpheus-settings                 # lists them, and what they are now
+openorpheus-settings SampleRate 44100   # changes one
+openorpheus-settings --help          # says the rest
+```
+
+To build it yourself instead, in this folder: `nix-build -E 'with import <nixpkgs> { config.allowUnfree = true; }; callPackage ./package.nix { }'`
 
 ## Licence
 

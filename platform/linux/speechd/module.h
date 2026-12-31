@@ -2,7 +2,10 @@
  * module.h - OpenOrpheus's output module for Speech Dispatcher: what its
  * files share. module.c speaks the protocol, voices.c chooses a voice,
  * text.c makes a message into the engine's text and parameters, speaker.c has
- * the engine speak it and sends its sound (docs/linux.md).
+ * the engine speak it and sends its sound, and changes.c sees when the user
+ * changed what the engine read as it started. The same program has the commands
+ * by which the user changes it: settings.c, uservoices.c and exceptions.c
+ * (docs/linux.md).
  */
 #ifndef OO_SPEECHD_MODULE_H
 #define OO_SPEECHD_MODULE_H
@@ -17,11 +20,19 @@ enum {
     P_SPEED = 0,
     P_PITCH = 1,
     P_SPELLING = 2,
+    P_SKIM = 3,
+    P_WORD_PAUSE = 5,
+    P_PHRASE_PAUSE = 6,
     P_VOICE = 7,
     P_VOLUME = 8,
+    P_BALANCE = 9,
+    P_BASS = 10,
+    P_HIGH = 11,
     P_LANGUAGE = 12,
     P_SOUND = 13,
     P_MARK = 14,
+    P_EXCEPTIONS = 15,
+    P_ANOMALIES = 16,
     P_PROSODY_SCALE = 17
 };
 
@@ -36,6 +47,8 @@ typedef struct sd_voice {
     int prosody;        /* its own prosody scale */
     int is_default;     /* its language's default voice */
     int is_female;
+    int gender;         /* as its settings have it: 0 neutral, 1 a woman's, 2 a man's */
+    int is_child;
     char name[200];     /* UTF-8 */
 } sd_voice;
 
@@ -52,8 +65,12 @@ int sd_voices_count(void);
 const sd_voice *sd_voices_get(int k);
 int sd_voices_languages(void); /* how many languages they are in */
 
+/* The k-th language there can be, by the engine's number for it; 0 after the last. */
+int sd_language_number(int k);
 /* A language's tag, as it is listed: "en-US". */
 const char *sd_language_tag(int language);
+/* Its name in English: "US English". */
+const char *sd_language_name(int language);
 /* The tag for a list of every language: the system's own for the language that
  * speaks it ("es-MX" for Latin American Spanish on a Mexican system), as
  * clients compare the two. */
@@ -70,6 +87,9 @@ const sd_voice *sd_voice_choose(const char *language, const char *name, const ch
 
 /* A voice in another language: the same one there, or that language's default. */
 const sd_voice *sd_voice_in(const sd_voice *v, int language);
+
+/* The voice of a name, in the language when it has one of it; NULL when there is none. */
+const sd_voice *sd_voice_named(const char *name, int language);
 
 /* ---- text.c ---- */
 
@@ -102,6 +122,7 @@ typedef struct sd_utterance {
     uint32_t n_params, params_room;
     sd_action *actions; /* in the text's order; the last is SD_END */
     uint32_t n_actions, actions_room;
+    int volume;         /* the lowest it is said with, in percent */
     int failed; /* no memory */
 } sd_utterance;
 
@@ -117,10 +138,65 @@ const char *sd_speaker_open(void);
 /* The message said: 0 when the engine took it. Its events and its sound go out
  * once sd_speaker_go is called, after the reply that must come before them. */
 int sd_speaker_say(const char *data, sd_type type, const sd_settings *settings);
+/* Before a message: the engine started again if the user changed its settings,
+ * voices or exceptions since it started. Nothing is done while one is said. */
+void sd_speaker_renew(void);
 void sd_speaker_go(void);
 void sd_speaker_stop(void);
 void sd_speaker_pause(void);
 void sd_speaker_close(void);
+
+/* ---- changes.c ---- */
+
+/* The files the engine reads as it starts looked at, before its start and after
+ * it; then whether any of them has changed. */
+void sd_files_before(void);
+void sd_files_after(void);
+int sd_files_changed(void);
+
+/* ---- settings.c ---- */
+
+/* What the user has set that goes with each message, whatever program it is
+ * from: parameters of the engine's that are not as it has them. */
+typedef struct sd_always {
+    int count;
+    int kinds[8], values[8];
+    int spelling;  /* parameter 2's bits for what is always spelled */
+    int balance;   /* -100 to 100 */
+    int own_pause; /* the pause after a phrase is the user's, and so is the one after a message */
+} sd_always;
+
+/* The files read, as the engine starts; then what they had. */
+void sd_settings_load(void);
+const sd_always *sd_settings_always(void);
+
+/* ---- the commands: settings.c, uservoices.c, exceptions.c ---- */
+
+/* `sd_openorpheus --settings ...`, --options, --voices ... and --exceptions ...,
+ * with what follows that word; their exit code: 0, 1 when it could not be done,
+ * 2 when it was asked for wrongly. */
+int sd_settings_command(int argc, char **argv);
+int sd_options_command(void);
+int sd_voices_command(int argc, char **argv);
+int sd_exceptions_command(int argc, char **argv);
+
+/* A number within its limits as a whole: 0 when the text is none. */
+int sd_number(const char *text, int least, int most, int *value);
+/* Words joined by a blank each, as many as there is room for. */
+void sd_join(char *out, size_t size, int argc, char **argv);
+
+/* The engine started for a command, without sound, and its voices and languages
+ * loaded; the lists of voices are then as the module's start would leave them.
+ * The channel, or 0 when it did not start, which is said. Nobody else changes
+ * the user's files until it is closed. */
+uint32_t sd_command_open(void);
+void sd_command_close(uint32_t channel);
+
+/* The language a command names by its tag, its number or its English name: its
+ * number, or 0 when there is none, which is said. */
+int sd_command_language(const char *text);
+/* `en-US, US English` */
+const char *sd_command_language_text(int language);
 
 /* ---- module.c ---- */
 

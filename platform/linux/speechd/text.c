@@ -5,8 +5,9 @@
  *
  * The server sends text as SSML: it wraps plain text in <speak>, writes <, >
  * and & as entities, and puts a mark of its own after each sentence, by which
- * it pauses. Orca puts one before each word. Here the marks, breaks, say-as and
- * changes of language are read, and any other element's text is read out.
+ * it pauses. Orca puts one before each word. Here the marks, breaks, say-as,
+ * prosody and changes of voice and language are read, and any other element's
+ * text is read out.
  *
  * The engine keeps the last change of a parameter at any one place, so
  * everything that happens at one place shares one index mark (as the NVDA
@@ -25,10 +26,18 @@
 #define MAX_DEPTH 64   /* SSML elements within one another */
 #define MAX_BREAK 60000
 
+/* What SSML's prosody makes of the client's settings: 1 as they are, and for
+ * the pitch range what is added to it. */
+typedef struct manner {
+    double speed, pitch, volume;
+    int range;
+} manner;
+
 typedef struct builder {
     sd_utterance *u;
     const sd_settings *set;
     const sd_voice *voice, *user;
+    manner how;
     uint32_t next_group;
     int open_group;       /* the last action's index mark is at this place still */
     uint32_t group_at;
@@ -148,21 +157,33 @@ static int32_t scaled(double v, int least, int most)
 
 /* From a tenth of the normal speed to ten times it, in even steps of ratio:
  * all of the engine's range, 0 the normal speed. */
-static int32_t speed_of(int rate) { return scaled(100 * pow(10, rate / 100.0), 10, 1000); }
+static int32_t speed_of(const builder *b) { return scaled(100 * pow(10, b->set->rate / 100.0) * b->how.speed, 10, 1000); }
 
 /* From 50 to 500 Hz, all of the engine's range, in even steps of ratio on each
  * side of 0, the voice's own pitch. */
-static int32_t pitch_of(const sd_voice *v, int pitch)
+static double pitch_set(const sd_voice *v, int pitch)
 {
     const double own = v->pitch;
-    return scaled(pitch < 0 ? own * pow(own / 50, pitch / 100.0) : own * pow(500 / own, pitch / 100.0), 50, 500);
+    return pitch < 0 ? own * pow(own / 50, pitch / 100.0) : own * pow(500 / own, pitch / 100.0);
 }
 
+static int32_t pitch_of(const builder *b) { return scaled(pitch_set(b->voice, b->set->pitch) * b->how.pitch, 50, 500); }
+
 /* From level to as lively as there is, 0 the voice's own way. */
-static int32_t prosody_of(const sd_voice *v, int range)
+static int32_t prosody_of(const builder *b)
 {
-    const double own = v->prosody;
+    const double own = b->voice->prosody;
+    const int range = scaled(b->set->pitch_range + b->how.range, -100, 100);
     return scaled(range < 0 ? own * (100 + range) / 100 : own + (100 - own) * range / 100, 0, 100);
+}
+
+static int32_t volume_of(const builder *b) { return scaled((b->set->volume + 100) / 2.0 * b->how.volume, 0, 100); }
+
+static void set_volume(builder *b)
+{
+    const int32_t volume = volume_of(b);
+    param(b, P_VOLUME, volume);
+    if (volume < b->u->volume) b->u->volume = volume;
 }
 
 static void set_voice(builder *b, const sd_voice *v)
@@ -171,15 +192,33 @@ static void set_voice(builder *b, const sd_voice *v)
     param(b, P_LANGUAGE, v->language_index);
     param(b, P_VOICE, v->index);
     /* after the voice, which sets its own */
-    param(b, P_PITCH, pitch_of(v, b->set->pitch));
-    param(b, P_PROSODY_SCALE, prosody_of(v, b->set->pitch_range));
+    param(b, P_PITCH, pitch_of(b));
+    param(b, P_PROSODY_SCALE, prosody_of(b));
 }
+
+/* another voice, or another manner, or both, from here on */
+static void set_manner(builder *b, const sd_voice *v, const manner *how)
+{
+    const manner was = b->how;
+    b->how = *how;
+    if (v != b->voice) {
+        set_voice(b, v);
+    } else {
+        if (how->pitch != was.pitch) param(b, P_PITCH, pitch_of(b));
+        if (how->range != was.range) param(b, P_PROSODY_SCALE, prosody_of(b));
+    }
+    if (how->speed != was.speed) param(b, P_SPEED, speed_of(b));
+    if (how->volume != was.volume) set_volume(b);
+}
+
+/* parameter 2: what is always spelled, by the user's own setting, and the rest when it is asked for */
+static int32_t spelling_of(const builder *b) { return sd_settings_always()->spelling | (b->spelling ? SPELL : 0); }
 
 static void set_spelling(builder *b, int on)
 {
     if (b->spelling == on) return;
     b->spelling = on;
-    param(b, P_SPELLING, on ? SPELL : 0);
+    param(b, P_SPELLING, spelling_of(b));
 }
 
 /* ---- characters ---- */
@@ -349,9 +388,68 @@ static int break_ms(const char *s, const char *end)
     return 250;
 }
 
+/* One of prosody's values: a word for it, a part of what it is ("80%"), more or
+ * less of it ("+10%", "-2st"), or for the pitch how high it is ("150Hz"), where
+ * it is `now` Hz. `plain` is what a number without a unit is a part of. What it
+ * is then, as a part of what it was before the element; `was` when it is none of
+ * these. */
+typedef struct word {
+    const char *name;
+    double part;
+} word;
+
+static double part_of(const char *value, const word *words, double plain, double now, double was)
+{
+    char *unit_at;
+    double v;
+    const int more = value[0] == '+' || value[0] == '-';
+    for (; words->name; ++words)
+        if (!strcasecmp(value, words->name)) return words->part;
+    v = strtod(value, &unit_at);
+    if (unit_at == value || !(v > -1e4 && v < 1e4)) return was;
+    if (!strcmp(unit_at, "%")) return was * (more ? 1 + v / 100 : v / 100);
+    if (!strcasecmp(unit_at, "st")) return was * pow(2, v / 12);
+    if (!strcasecmp(unit_at, "dB")) return was * pow(10, v / 20);
+    if (!strcasecmp(unit_at, "Hz")) return now > 0 ? (more ? was + v / now : v / now) : was;
+    if (*unit_at) return was;
+    return more ? was + v / plain : v / plain;
+}
+
+static manner prosody(const builder *b, const char *s, const char *end)
+{
+    static const word speeds[] = {{"x-slow", 0.5}, {"slow", 0.75}, {"medium", 1}, {"default", 1}, {"fast", 1.5},
+                                  {"x-fast", 2},   {NULL, 0}};
+    static const word pitches[] = {{"x-low", 0.7}, {"low", 0.85}, {"medium", 1}, {"default", 1}, {"high", 1.2},
+                                   {"x-high", 1.4}, {NULL, 0}};
+    static const word volumes[] = {{"silent", 0}, {"x-soft", 0.3}, {"soft", 0.6}, {"medium", 1}, {"default", 1},
+                                   {"loud", 1.3}, {"x-loud", 1.6}, {NULL, 0}};
+    static const word ranges[] = {{"x-low", -100}, {"low", -50}, {"medium", 0}, {"default", 0}, {"high", 50},
+                                  {"x-high", 100}, {NULL, 0}};
+    manner how = b->how;
+    char value[32], *unit_at;
+    if (attribute(s, end, "rate", value, sizeof value)) how.speed = part_of(value, speeds, 1, 0, how.speed);
+    if (attribute(s, end, "pitch", value, sizeof value)) {
+        const double now = pitch_set(b->voice, b->set->pitch);
+        how.pitch = part_of(value, pitches, now, now, how.pitch);
+    }
+    if (attribute(s, end, "volume", value, sizeof value)) how.volume = part_of(value, volumes, 100, 0, how.volume);
+    if (attribute(s, end, "range", value, sizeof value)) {
+        const word *w = ranges;
+        while (w->name && strcasecmp(value, w->name)) ++w;
+        if (w->name) {
+            how.range = (int)w->part;
+        } else if (value[0] == '+' || value[0] == '-') {
+            const double v = strtod(value, &unit_at);
+            if (unit_at != value && !strcmp(unit_at, "%")) how.range += scaled(v, -200, 200);
+        }
+    }
+    return how;
+}
+
 typedef struct element {
     char name[16];
     const sd_voice *voice; /* as they were before it */
+    manner how;
     int spelling;
 } element;
 
@@ -410,7 +508,7 @@ static void ssml(builder *b, const char *s, const char *end)
             if (!k) continue;
             depth = k - 1;
             set_spelling(b, stack[depth].spelling);
-            if (stack[depth].voice != b->voice) set_voice(b, stack[depth].voice);
+            set_manner(b, stack[depth].voice, &stack[depth].how);
             continue;
         }
         if (!strcasecmp(name, "mark")) {
@@ -425,6 +523,7 @@ static void ssml(builder *b, const char *s, const char *end)
         if (alone || depth == MAX_DEPTH) continue;
         strcpy(stack[depth].name, name);
         stack[depth].voice = b->voice;
+        stack[depth].how = b->how;
         stack[depth].spelling = b->spelling;
         ++depth;
         if (!strcasecmp(name, "say-as")) {
@@ -432,9 +531,20 @@ static void ssml(builder *b, const char *s, const char *end)
                 (!strcasecmp(value, "characters") || !strcasecmp(value, "spell-out") || !strcasecmp(value, "verbatim") ||
                  !strcasecmp(value, "tts:char") || !strcasecmp(value, "tts:digits") || !strcasecmp(value, "digits")))
                 set_spelling(b, 1);
-        } else if (attribute(tag, stop, "xml:lang", value, sizeof value)) {
-            const int language = sd_language_match(value);
-            if (language && language != b->voice->language) set_voice(b, sd_voice_in(b->user, language));
+        } else if (!strcasecmp(name, "prosody")) {
+            const manner how = prosody(b, tag, stop);
+            set_manner(b, b->voice, &how);
+        } else {
+            const sd_voice *v = b->voice;
+            if (attribute(tag, stop, "xml:lang", value, sizeof value)) {
+                const int language = sd_language_match(value);
+                if (language && language != v->language) v = sd_voice_in(b->user, language);
+            }
+            if (!strcasecmp(name, "voice") && attribute(tag, stop, "name", value, sizeof value)) {
+                const sd_voice *const asked = sd_voice_named(value, v->language);
+                if (asked) v = asked;
+            }
+            set_manner(b, v, &b->how);
         }
     }
 }
@@ -472,10 +582,13 @@ sd_utterance *sd_utterance_new(const char *data, sd_type type, const sd_settings
 {
     const char *end = data + strlen(data);
     const char *s = data;
+    const sd_always *const always = sd_settings_always();
     builder b;
+    int k;
 
     memset(&b, 0, sizeof b);
     b.set = set;
+    b.how.speed = b.how.pitch = b.how.volume = 1;
     b.next_group = first;
     b.before = ' ';
     b.user = sd_voice_choose(set->language[0] ? set->language : NULL, set->name[0] ? set->name : NULL,
@@ -483,10 +596,12 @@ sd_utterance *sd_utterance_new(const char *data, sd_type type, const sd_settings
     if (!b.user) return NULL;
     b.u = (sd_utterance *)calloc(1, sizeof *b.u);
     if (!b.u) return NULL;
+    b.u->volume = 100;
     set_voice(&b, b.user);
-    param(&b, P_SPEED, speed_of(set->rate));
-    param(&b, P_VOLUME, scaled((set->volume + 100) / 2.0, 0, 100));
-    param(&b, P_SPELLING, 0);
+    param(&b, P_SPEED, speed_of(&b));
+    set_volume(&b);
+    param(&b, P_SPELLING, spelling_of(&b));
+    for (k = 0; k < always->count; ++k) param(&b, always->kinds[k], always->values[k]);
 
     while (end > s && (end[-1] == '\n' || end[-1] == '\r')) --end;
     switch (type) {

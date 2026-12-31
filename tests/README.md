@@ -28,7 +28,7 @@ Each case runs in its own harness process. It uses the fixed open time, an empty
 
 `cmake --preset linux` and `cmake --build --preset linux` make the harness for Linux too, with the same options and files, so the same `corpus.py` runs there with `--harness build/linux/orpheus_harness --dll build/linux/libopenorpheus.so`. Its output is compared with a run of `OpenOrpheus.dll` on Windows, folder against folder: every case must be identical.
 
-`ctest --test-dir build/linux` runs the tests of Speech Dispatcher's module: `unit/speechd_test.c` (languages, voices and the reading of its messages) and `speechd_module.py`, which runs the module on its pipes as the server does.
+`ctest --test-dir build/linux` runs the tests of Speech Dispatcher's module: `unit/speechd_test.c` (languages, voices and the reading of its messages) and `speechd_module.py`, which runs the module on its pipes as the server does, and its commands for settings, voices and pronunciations beside it.
 
 ## What `reference.tsv` compares
 

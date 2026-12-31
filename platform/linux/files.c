@@ -8,7 +8,8 @@
  * them, by name, so that the voices come out in the same order.
  *
  * OpenOrpheus's own names, none of them a commercial Orpheus's: the data in
- * <prefix>/share/openorpheus, the user's settings in ~/.config/openorpheus.
+ * <prefix>/share/openorpheus, the user's settings in ~/.config/openorpheus, and
+ * settings for everyone in /etc/openorpheus.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -23,8 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "engine/settings.h"
@@ -213,20 +216,20 @@ static int host_path(const uint16_t *path, char out[PATH_MAX])
 /* ---- handles: files, and mappings of them ---- */
 
 typedef struct oo_handle {
-    int mapping; /* 0 a file, 1 a mapping of one */
+    int kind; /* OO_HANDLE_FILE, or OO_HANDLE_MAPPING of one: first, as in every handle */
     int fd;
     size_t size;                  /* a mapping's */
     char *target, *temporary;     /* a file being written: its name, and the one it has until it is closed */
 } oo_handle;
 
-static oo_handle *handle_new(int mapping, int fd, size_t size)
+static oo_handle *handle_new(int kind, int fd, size_t size)
 {
     oo_handle *const h = (oo_handle *)calloc(1, sizeof *h);
     if (!h) {
         close(fd);
         return NULL;
     }
-    h->mapping = mapping;
+    h->kind = kind;
     h->fd = fd;
     h->size = size;
     return h;
@@ -245,7 +248,7 @@ void *oo_plat_open(const uint16_t *path)
         close(fd);
         return OO_NO_HANDLE;
     }
-    h = handle_new(0, fd, 0);
+    h = handle_new(OO_HANDLE_FILE, fd, 0);
     return h ? (void *)h : OO_NO_HANDLE;
 }
 
@@ -262,7 +265,7 @@ void *oo_plat_create(const uint16_t *path)
     fd = mkstemp(temporary);
     if (fd < 0) return OO_NO_HANDLE;
     fcntl(fd, F_SETFD, FD_CLOEXEC);
-    h = handle_new(0, fd, 0);
+    h = handle_new(OO_HANDLE_FILE, fd, 0);
     if (h) {
         h->target = strdup(p);
         h->temporary = strdup(temporary);
@@ -274,6 +277,23 @@ void *oo_plat_create(const uint16_t *path)
     }
     unlink(temporary);
     return OO_NO_HANDLE;
+}
+
+/* whether the file just written holds what the one it is to replace does */
+static int same_content(int fd, const char *target)
+{
+    char a[4096], b[4096];
+    struct stat x, y;
+    const int other = open(target, O_RDONLY | O_CLOEXEC);
+    off_t at = 0;
+    int same = other >= 0 && fstat(fd, &x) == 0 && fstat(other, &y) == 0 && S_ISREG(y.st_mode) && x.st_size == y.st_size;
+    while (same && at < x.st_size) {
+        const ssize_t n = pread(fd, a, sizeof a, at);
+        same = n > 0 && pread(other, b, (size_t)n, at) == n && !memcmp(a, b, (size_t)n);
+        at += n;
+    }
+    if (other >= 0) close(other);
+    return same;
 }
 
 uint8_t oo_plat_read(void *file, void *buf, uint32_t n, uint32_t *got)
@@ -311,7 +331,7 @@ void *oo_plat_map(void *file)
     int fd;
     if (fstat(((oo_handle *)file)->fd, &st) || st.st_size <= 0) return NULL;
     fd = fcntl(((oo_handle *)file)->fd, F_DUPFD_CLOEXEC, 0);
-    return fd < 0 ? NULL : handle_new(1, fd, (size_t)st.st_size);
+    return fd < 0 ? NULL : handle_new(OO_HANDLE_MAPPING, fd, (size_t)st.st_size);
 }
 
 /* The views, with their sizes, which munmap wants and the engine does not say. */
@@ -358,15 +378,23 @@ void oo_plat_unmap(const void *view)
     free(v);
 }
 
+/* A file written again with what it held stays as it is, its time too: the
+ * engine writes its lists of voices at every start, and a file's time is how
+ * Speech Dispatcher's module sees that it changed. */
 void oo_plat_close(void *handle)
 {
     oo_handle *const h = (oo_handle *)handle;
     if (!h || handle == OO_NO_HANDLE) return;
+    if (h->kind == OO_HANDLE_SEMAPHORE) {
+        oo_linux_semaphore_delete(handle);
+        return;
+    }
     if (h->temporary) {
         /* mkstemp made it the user's only: as any other file of theirs */
         const mode_t mask = umask(0);
         umask(mask);
-        if (fchmod(h->fd, 0666 & ~mask) || rename(h->temporary, h->target)) unlink(h->temporary);
+        if (same_content(h->fd, h->target) || fchmod(h->fd, 0666 & ~mask) || rename(h->temporary, h->target))
+            unlink(h->temporary);
         free(h->temporary);
         free(h->target);
     }
@@ -578,6 +606,33 @@ const char *oo_linux_user_folder(void)
     return n > 0 && (size_t)n < sizeof folder ? folder : NULL;
 }
 
+const char *oo_linux_system_folder(void)
+{
+    const char *const e = getenv("OPENORPHEUS_ETC");
+    return e && e[0] == '/' ? e : "/etc/" OO_FOLDER;
+}
+
+int oo_linux_lock(const char *folder)
+{
+    const struct timespec pause = {0, 10 * 1000 * 1000};
+    char path[PATH_MAX];
+    int fd, k;
+    if (!folder || (size_t)snprintf(path, sizeof path, "%s/.lock", folder) >= sizeof path) return -1;
+    fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0) return -1;
+    for (k = 0; k < 200; ++k) {
+        if (!flock(fd, LOCK_EX | LOCK_NB)) return fd;
+        nanosleep(&pause, NULL);
+    }
+    close(fd);
+    return -1;
+}
+
+void oo_linux_unlock(int lock)
+{
+    if (lock >= 0) close(lock);
+}
+
 /* a folder made, with the ones above it that are missing */
 static void make_folders(char *path)
 {
@@ -590,6 +645,14 @@ static void make_folders(char *path)
         *slash = '/';
     }
     mkdir(path, 0777);
+}
+
+int oo_linux_make_folder(const char *path)
+{
+    char made[PATH_MAX];
+    if ((size_t)snprintf(made, sizeof made, "%s", path) >= sizeof made) return 0;
+    make_folders(made);
+    return is_folder(path);
 }
 
 /* The engine keeps paths in 260 characters: a longer one cannot be used. */
@@ -613,12 +676,10 @@ uint8_t oo_plat_engine_folder(uint16_t path[260])
 uint8_t oo_plat_user_folder(uint16_t path[262])
 {
     const char *const folder = oo_linux_user_folder();
-    char made[PATH_MAX];
     uint16_t own[200];
     if (!folder || oo_linux_to_utf16(folder, own, 200) < 0) return 0;
     memcpy(path, own, sizeof own);
-    snprintf(made, sizeof made, "%s", folder);
-    make_folders(made);
+    oo_linux_make_folder(folder);
     return 1;
 }
 
@@ -628,17 +689,18 @@ void oo_plat_make_folder(const uint16_t *path)
     if (host_path(path, p)) mkdir(p, 0777);
 }
 
-/* ---- the settings: <user folder>/settings.conf ---- */
+/* ---- the settings: settings.conf in the system's folder and the user's ---- */
 
 /* Lines of `Name = value`, # and anything after it a comment when it starts
  * the line. The names are those of the values OpenOConfig writes on Windows,
- * in any case: "Sample Rate", "ExactSynthesis" (docs/linux.md). */
+ * in any case: "Sample Rate", "ExactSynthesis" (docs/linux.md). The user's file
+ * is read after the system's, and a name's last line counts. */
 static struct {
     int read;
     int count;
     struct {
         char name[48], value[80];
-    } values[32];
+    } values[64];
 } g_settings;
 static pthread_mutex_t g_settings_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -650,30 +712,47 @@ static char *trim(char *s)
     return s;
 }
 
-static void settings_read_file(void)
+int oo_linux_settings_line(char *line, char **name, char **value)
 {
-    char path[PATH_MAX], line[512];
-    const char *const folder = oo_linux_user_folder();
+    char *const eq = strchr(line, '=');
+    if (!eq || line[0] == '#') return 0;
+    *eq = 0;
+    *name = trim(line);
+    *value = trim(eq + 1);
+    return (*name)[0] != 0;
+}
+
+/* a line's setting kept, in place of an earlier line's of its name */
+static void settings_keep(const char *name, const char *value)
+{
+    const int room = sizeof g_settings.values / sizeof g_settings.values[0];
+    int k = 0;
+    if (strlen(name) >= sizeof g_settings.values[0].name || strlen(value) >= sizeof g_settings.values[0].value) return;
+    while (k < g_settings.count && strcasecmp(g_settings.values[k].name, name)) ++k;
+    if (k == room) return;
+    strcpy(g_settings.values[k].name, name);
+    strcpy(g_settings.values[k].value, value);
+    if (k == g_settings.count) ++g_settings.count;
+}
+
+static void settings_read_file(const char *folder)
+{
+    char path[PATH_MAX], line[512], *name, *value;
     FILE *f;
-    g_settings.read = 1;
-    g_settings.count = 0;
     if (!folder || (size_t)snprintf(path, sizeof path, "%s/settings.conf", folder) >= sizeof path) return;
     f = fopen(path, "re");
     if (!f) return;
-    while (g_settings.count < 32 && fgets(line, sizeof line, f)) {
-        char *const eq = strchr(line, '='), *name, *value;
-        if (!eq || line[0] == '#') continue;
-        *eq = 0;
-        name = trim(line);
-        value = trim(eq + 1);
-        if (!name[0] || strlen(name) >= sizeof g_settings.values[0].name ||
-            strlen(value) >= sizeof g_settings.values[0].value)
-            continue;
-        strcpy(g_settings.values[g_settings.count].name, name);
-        strcpy(g_settings.values[g_settings.count].value, value);
-        ++g_settings.count;
-    }
+    while (fgets(line, sizeof line, f))
+        if (oo_linux_settings_line(line, &name, &value)) settings_keep(name, value);
     fclose(f);
+}
+
+static void settings_read_files(void)
+{
+    g_settings.read = 1;
+    g_settings.count = 0;
+    settings_read_file(oo_linux_system_folder());
+    settings_read_file(oo_linux_user_folder());
 }
 
 void oo_linux_settings_forget(void)
@@ -683,12 +762,11 @@ void oo_linux_settings_forget(void)
     pthread_mutex_unlock(&g_settings_lock);
 }
 
-/* a setting's text, the last line's that names it; 0 when none does */
-static int setting(const char *name, char value[80])
+int oo_linux_setting(const char *name, char value[80])
 {
     int k, found = 0;
     pthread_mutex_lock(&g_settings_lock);
-    if (!g_settings.read) settings_read_file();
+    if (!g_settings.read) settings_read_files();
     for (k = 0; k < g_settings.count; ++k)
         if (!strcasecmp(g_settings.values[k].name, name)) {
             strcpy(value, g_settings.values[k].value);
@@ -724,7 +802,7 @@ int32_t oo_plat_settings_query(void *store, const uint16_t *name, void *data, ui
         memcpy(data, device, *size);
         return 0;
     }
-    if (!setting(wanted, value)) return 2;
+    if (!oo_linux_setting(wanted, value)) return 2;
     n = strtoul(value, &end, 0);
     if (end == value || *end || n > 0xFFFF) return 2;
     number = (uint16_t)n;
@@ -735,7 +813,7 @@ int32_t oo_plat_settings_query(void *store, const uint16_t *name, void *data, ui
 uint8_t oo_plat_exact_synthesis(void)
 {
     char value[80];
-    return (uint8_t)(setting("ExactSynthesis", value) && strtoul(value, NULL, 0) != 0);
+    return (uint8_t)(oo_linux_setting("ExactSynthesis", value) && strtoul(value, NULL, 0) != 0);
 }
 
 /* ---- the audio drivers' lists ---- */
