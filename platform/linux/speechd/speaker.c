@@ -12,7 +12,8 @@
  * What is heard comes as soon as it can: the engine hands over a message's first
  * sound in small buffers, the silence before it is not sent, and silence after
  * a sound is held back until more sound follows, so that a message ends soon
- * after its last sound.
+ * after its last sound. Silence is what the engine makes no sound in: the soft
+ * start of an f or an h, which NVDA's player on Windows cuts below 31, is sent.
  *
  * A message is over when its end's mark has come and the engine no longer says
  * it is talking, as it does until it has handed over the last block.
@@ -46,7 +47,7 @@
 #define FIRST_SAMPLES 256  /* the engine's buffers for as long, and the most in a message's first event */
 #define TAIL_MS 40         /* the silence left after a message's last sound */
 #define HOLD_MS 2000       /* the most silence held back */
-#define SILENCE 31         /* at full volume a sample no louder than this is silence (32767 >> 10, as NVDA's player counts it) */
+#define SILENCE 2          /* at full volume a sample no louder than this is silence: the engine's own is all 0 */
 #define SEND_SAMPLES 4096  /* the most in one event, to which they double from the first */
 #define QUIET_MS 100       /* nothing from the engine for so long: it is asked whether it still talks */
 #define LOST_MS 3000       /* the engine says nothing of a message it took: it is over */

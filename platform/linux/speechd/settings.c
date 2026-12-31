@@ -258,6 +258,8 @@ static void tell(int whose, const option *o)
     }
     if (o == &OPTIONS[SAMPLE_RATE] && now == RATE_44100 && value_now(whose, &OPTIONS[EXACT]))
         printf("While ExactSynthesis is yes, 44100 sounds as 22050 does.\n");
+    if (o->kind == P_SKIM && now)
+        printf("The rules of Greek, Croatian, Danish, Polish and Mandarin know no such words, so all is read in those.\n");
     if (whose == EVERYBODY && value_read(OWN, o) != NOT_SET) {
         const int own = value_now(OWN, o);
         if (o->words)

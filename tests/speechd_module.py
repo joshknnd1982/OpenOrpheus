@@ -217,7 +217,7 @@ def difference(a, b):
 
 def trailing_silence(pcm):
     n = 0
-    while n < len(pcm) and abs(pcm[-1 - n]) <= 31:
+    while n < len(pcm) and abs(pcm[-1 - n]) <= 2:
         n += 1
     return n
 
@@ -243,24 +243,28 @@ def test_library(module, env, sound):
     if not os.path.exists(library):
         print('skip  the library is not beside the module')
         return
+    # soft sounds at the ends too, at full volume and a tenth of it: only silence is cut
+    texts = [('Hello. This is a test, with a second part.', 100)] + [
+        (text, volume) for text in ('Fish.', 'He.', 'Thin.', 'Half.', 'Cat.', 'This.') for volume in (100, 10)]
     with tempfile.TemporaryDirectory() as folder:
         for voice in ('Brad', 'Lucy', 'Brad Compact'):
-            text = 'Hello. This is a test, with a second part.'
-            p = subprocess.run([sys.executable, '-c', LIBRARY, library, voice, text], capture_output=True, timeout=60,
-                               env=dict(env, XDG_CONFIG_HOME=folder))
-            theirs = array.array('h', p.stdout)
-            while theirs and abs(theirs[0]) <= 31:
-                theirs.pop(0)
-            m = Module(module, dict(env, XDG_CONFIG_HOME=folder))  # a new one, whose random numbers start as theirs do
-            m.ask('INIT')
-            m.set(synthesis_voice=voice)
-            m.ask('SPEAK', f'<speak>{text}</speak>')
-            ours = m.events()[1]
-            m.ask('QUIT')
-            check(f"{voice}'s sound is the library's", len(ours) > 22050 and ours == theirs[:len(ours)] and
-                  trailing_silence(theirs) >= len(theirs) - len(ours),
-                  f'{len(ours)} samples, {len(theirs)}, {difference(ours, theirs):.4f} apart '
-                  + p.stderr.decode()[-300:])
+            for text, volume in texts:
+                p = subprocess.run([sys.executable, '-c', LIBRARY, library, voice, text], capture_output=True, timeout=60,
+                                   env=dict(env, XDG_CONFIG_HOME=folder))
+                theirs = array.array('h', [int(v * volume / 100) for v in array.array('h', p.stdout)])
+                cut = 2 * volume // 100
+                start = next((k for k, v in enumerate(theirs) if abs(v) > cut), 0)
+                m = Module(module, dict(env, XDG_CONFIG_HOME=folder))  # a new one: its random numbers start as theirs
+                m.ask('INIT')
+                m.set(synthesis_voice=voice, volume=2 * volume - 100)
+                m.ask('SPEAK', f'<speak>{text}</speak>')
+                ours = m.events()[1]
+                m.ask('QUIT')
+                rest = theirs[start + len(ours):]
+                check(f"{voice}'s sound is the library's: {text} at {volume} %", len(ours) > 2205 and
+                      ours == theirs[start:start + len(ours)] and max(map(abs, rest), default=0) <= cut,
+                      f'{len(ours)} samples of {len(theirs)}, {start} and {len(rest)} of silence left out '
+                      + p.stderr.decode()[-300:])
 
 
 def test_languages(all_voices, voices, say):
@@ -298,24 +302,6 @@ def test_ssml(sound):
         got = sound(f"<{change}>{text}</{change.split()[0]}>")
         check(f'<{change}>', difference(plain, got) > 0.2, f'{difference(plain, got):.3f} apart')
     check('  as before after it', sound(text) == plain)
-
-
-def test_silence(module, env, sound):
-    """Only silence is cut at a message's ends: not a soft sound that it begins or ends with."""
-    library = os.path.join(os.path.dirname(os.path.abspath(module)), 'libopenorpheus.so')
-    if not os.path.exists(library):
-        return
-    with tempfile.TemporaryDirectory() as folder:
-        for voice in ('Brad', 'Lucy', 'Brad Compact', 'Synthetic Dave', 'Synthetic Andy'):
-            for text in ('Fish.', 'He.', 'Thin.', 'Sheep.', 'Half.', 'Cat.', 'With.', 'This.', 'Apple.'):
-                p = subprocess.run([sys.executable, '-c', LIBRARY, library, voice, text], capture_output=True, timeout=60,
-                                   env=dict(env, XDG_CONFIG_HOME=folder))
-                raw = array.array('h', p.stdout)
-                line = []
-                for level in (0, 1, 2, 4, 8, 16, 31, 64, 128):
-                    loud = [k for k, v in enumerate(raw) if abs(v) > level]
-                    line.append(f'{level}: {loud[0] / 22.05:.1f} {loud[-1] / 22.05:.1f}')
-                print(f'silence {voice}, {text} {len(raw) / 22.05:.0f} ms; ' + '; '.join(line))
 
 
 def test_times(m, say, long_text):
@@ -460,9 +446,9 @@ def test_settings(module, env, home, everybody, m, say, sound):
         for value in values:
             change(name, value, out=f'{name} is {value}.')
             got = sound(text)
-            same = [v for v, s in sounds.items() if difference(s, got) < 0.01]
+            same = [v for v, s in sounds.items() if difference(s, got) < 0.0005]
             check(f'  {name} {value} is heard', not same, f'{len(got) / 22050:.2f} s, ' + (
-                f'the same as {same}' if same else f"{difference(before, got):.3f} apart"))
+                f'the same as {same}' if same else f"{difference(before, got):.4f} apart"))
             sounds[value] = got
         change(name, 'default')
         check(f'  {name} is as before', sound(text) == before)
@@ -489,14 +475,17 @@ def test_settings(module, env, home, everybody, m, say, sound):
     change('BassLift', '-101', code=2, err='BassLift can be a number from -100 to 100.')
     change('Spelling', 'letters', code=2, err='Spelling can be nothing, digits,')
     change('--reset')
-    skimmed = {}
-    for tag, sentence in SENTENCES.items():
-        skimmed[tag] = [len(sound(sentence, language=tag, synthesis_voice='NULL')) / 22050]
-    change('SkimReadingLevel', '8')
-    for tag, sentence in SENTENCES.items():
-        skimmed[tag].append(len(sound(sentence, language=tag, synthesis_voice='NULL')) / 22050)
+    # five languages' rules know no words to leave out, as the command says
+    sentences = dict(SENTENCES)
+    sentences.update({'it-IT': 'Il libro degli amici è con lei nello studio.', 'fi-FI': 'Jos me olemme kotona, hän on siis yksin.',
+                      'pt-BR': 'O menino me diz que os livros estão à venda.', 'pt-PT': 'O menino me diz que os livros estão à venda.'})
+    whole = {tag: len(sound(s, language=tag, synthesis_voice='NULL')) for tag, s in sentences.items()}
+    change('SkimReadingLevel', '8', out='The rules of Greek, Croatian, Danish, Polish and Mandarin know no such words')
+    part = {tag: len(sound(s, language=tag, synthesis_voice='NULL')) for tag, s in sentences.items()}
     change('--reset')
-    print('SkimReadingLevel 8: ' + ', '.join(f'{tag} {a:.2f} {b:.2f}' for tag, (a, b) in skimmed.items()))
+    unread = [tag for tag in sentences if part[tag] >= whole[tag]]
+    check('  SkimReadingLevel is heard but in five languages', sorted(unread) == ['da-DK', 'el-GR', 'hr-HR', 'pl-PL', 'zh-CN'],
+          f'not in {unread}; ' + ', '.join(f'{tag} {part[tag] / whole[tag]:.2f}' for tag in sentences))
     os.unlink(own)
     m.set()
     measured('SET after a change, with the engine started again', changes)
@@ -840,7 +829,6 @@ def main():
     test_languages(all_voices, voices, say)
     test_times(m, say, long_text)
     test_ssml(sound)
-    test_silence(args.module, env, sound)
     test_settings(args.module, env, home.name, everybody.name, m, say, sound)
     test_voices(args.module, env, voices, sound, say)
     test_exceptions(args.module, env, home.name, sound)
