@@ -292,6 +292,8 @@ OpenOrpheus speaks on [Sona Linux](https://www.sonalinux.com) and NixOS (64-bit 
    openorpheus-voice-setup
    ```
 
+   Instead of the last command you can use the new menu entry, "Set up the OpenOrpheus voice".
+
 3. Choose the voice in Sona Manager, Speech, or try it: `spd-say -o openorpheus hello`
 
 `openorpheus-voice-setup --remove` takes the voice out again.

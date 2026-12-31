@@ -37,6 +37,9 @@ stdenv.mkDerivation {
         --subst-var-by command openorpheus --subst-var-by title "OpenOrpheus"
       chmod 755 $out/bin/openorpheus-$f
     done
+    mkdir -p $out/share/applications
+    substitute nix/voice-setup.desktop $out/share/applications/openorpheus-voice-setup.desktop \
+      --subst-var-by command openorpheus --subst-var-by title "OpenOrpheus"
   '';
 
   passthru.speechdModules = [ "openorpheus" ];
