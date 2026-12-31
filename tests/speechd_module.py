@@ -28,6 +28,11 @@ import sys
 import tempfile
 import threading
 import time
+
+# How many times longer than usual an answer may take. A package that is built on
+# a busy computer allows more: how fast the computer happens to be must not
+# decide whether it can be installed.
+SLOW = float(os.environ.get('OPENORPHEUS_SLOW', '1'))
 import wave
 
 FAILED = []
@@ -203,7 +208,7 @@ def measured(what, ms):
     line = f'{what}: {statistics.median(ms):.1f} ms, at most {max(ms):.1f} ms, of {len(ms)}'
     TIMES.append(line)
     print('time  ' + line)
-    return max(ms)
+    return max(ms) / SLOW
 
 
 def difference(a, b):
@@ -327,7 +332,7 @@ def test_times(m, say, long_text):
         check(f'the first sound of a {kind} voice is soon', measured(f'first sound of a message, a {kind} voice', first) < 60)
     check('the first event is small', max(sizes) <= 256, f'at most {max(sizes)} samples')
     check('little silence after the last sound', max(tails) <= 50, f'at most {max(tails):.0f} ms')
-    check('the sound comes faster than it is heard', max(late) < 20, f'at most {max(late):.0f} ms late')
+    check('the sound comes faster than it is heard', max(late) < 20 * SLOW, f'at most {max(late):.0f} ms late')
     check('SET takes no time', measured('SET with nothing changed', sets) < 20)
     stops = []
     for k in range(30):
@@ -756,7 +761,7 @@ def main():
     r, ev, pcm, rate, t = say('<speak>Hello.<mark name="__spd_0"/> This is <mark name="x&amp;y"/>a test.</speak>')
     check('a message', names(ev) == ['begin', 'mark:__spd_0', 'mark:x&y', 'end'] and len(pcm) > rate, str(names(ev)))
     first = next(e[0] for e in ev if e[1] == 'audio')
-    check('its sound comes soon', first - t < 0.15, f'{1000 * (first - t):.0f} ms after SPEAK')
+    check('its sound comes soon', first - t < 0.15 * SLOW, f'{1000 * (first - t):.0f} ms after SPEAK')
     check('it starts without silence', max(abs(x) for x in pcm[:rate // 100]) > 31)
 
     r, ev, pcm, rate, t = say('<speak>Hello.<mark name="__spd_0"/> This is a test.</speak>')
@@ -802,7 +807,7 @@ def main():
         check(f'STOP after {1000 * wait:.0f} ms', ev[-1][1] == 'stop', f'{late[-1]:.0f} ms, {len(pcm)} samples')
         r, ev, pcm, rate, t = say('<speak>After it.</speak>')
         check('  the next message', names(ev) == ['begin', 'end'], str(names(ev)))
-    check('stops are quick', max(late) < 100, f'at most {max(late):.0f} ms')
+    check('stops are quick', max(late) < 100 * SLOW, f'at most {max(late):.0f} ms')
 
     m.set()
     m.ask('SPEAK', long_text)

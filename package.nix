@@ -5,10 +5,12 @@
 # What it installs:
 #   bin/sd_openorpheus            the Speech Dispatcher module (platform/linux)
 #   bin/openorpheus-voice-setup   adds the voices to your own Speech Dispatcher
+#   bin/openorpheus-settings      the engine's own settings
+#   bin/openorpheus-voices        voices of your own, made from the others
+#   bin/openorpheus-exceptions    your own pronunciations
 #   lib/libopenorpheus.so         the library
 #   share/openorpheus             the voices and the languages' rules
-# A NixOS module can use passthru.speechdModules and the files under libexec
-# and etc instead.
+# nixos-module.nix adds the voices for everybody on a computer.
 #
 # License: the code is MIT, but the voices and language data are Orpheus's and
 # NOTICE says that nobody here can license them, so the package says "unfree".
@@ -22,6 +24,7 @@ stdenv.mkDerivation {
   nativeBuildInputs = [ cmake python3 ];
   cmakeFlags = [ "-DOO_SPEECHD_MODULES=libexec/speech-dispatcher-modules" ];
   doCheck = true;
+  OPENORPHEUS_SLOW = "50";               # speed is measured apart, not while a computer builds
 
   postInstall = ''
     cd $NIX_BUILD_TOP/$sourceRoot
