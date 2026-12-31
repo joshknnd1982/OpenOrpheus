@@ -23,6 +23,10 @@ MORE = {
     "ca": ["Els nens juguen al jardí amb una pilota vermella.", "El meu germà viu a Barcelona i treballa en una botiga gran.",
            "Quant costa aquest llibre? Costa nou euros."],
     "an": ["Os ninos chugan en o chardín con una pilota roya.", "O mío chirmán vive en Zaragoza y treballa en una botiga gran."],
+    "nb": ["Barna leker ute i hagen med en rød ball.", "Broren min bor i Oslo og jobber i en stor butikk.",
+           "Hva koster denne boken? Den koster ni kroner."],
+    "ms": ["Kanak-kanak bermain di taman dengan bola merah.", "Abang saya tinggal di Kuala Lumpur dan bekerja di sebuah kedai besar.",
+           "Berapa harga buku ini? Harganya sembilan ringgit."],
     "da": ["Børnene leger i haven med en rød bold.", "Min bror bor i København og arbejder i en stor butik."],
 }
 model = WhisperModel("large-v3-turbo", device="cpu", compute_type="int8", cpu_threads=4)

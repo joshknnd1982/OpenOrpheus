@@ -47,7 +47,7 @@ jobs:
         run: |
           python3 -m venv /tmp/asr && /tmp/asr/bin/pip -q install faster-whisper
           nix build --impure --out-link espeak --expr '(import (fetchTarball "https://github.com/NixOS/nixpkgs/archive/${{ env.NIXPKGS_REV }}.tar.gz") { }).espeak-ng'
-          PATH=$PWD/espeak/bin:$PATH /tmp/asr/bin/python nix/test_languages.py ./quick/bin/sd_openorpheus hu-HU cy-GB
+          PATH=$PWD/espeak/bin:$PATH /tmp/asr/bin/python nix/test_languages.py ./quick/bin/sd_openorpheus nl-NL hu-HU cy-GB
 
   build:
     runs-on: ubuntu-24.04
