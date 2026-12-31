@@ -46,7 +46,7 @@
 #define FIRST_SAMPLES 256  /* the engine's buffers for as long, and the most in a message's first event */
 #define TAIL_MS 40         /* the silence left after a message's last sound */
 #define HOLD_MS 2000       /* the most silence held back */
-#define SILENCE 31         /* a sample no louder than this is silence (32767 >> 10, as NVDA's player counts it) */
+#define SILENCE 31         /* at full volume a sample no louder than this is silence (32767 >> 10, as NVDA's player counts it) */
 #define SEND_SAMPLES 4096  /* the most in one event, to which they double from the first */
 #define QUIET_MS 100       /* nothing from the engine for so long: it is asked whether it still talks */
 #define LOST_MS 3000       /* the engine says nothing of a message it took: it is over */
@@ -160,26 +160,45 @@ static int stopping(void)
 
 static int32_t g_most; /* samples in the next event */
 
-/* Sound as an event of the server's: its format in lines, then the samples,
- * with a line's end and the escape itself escaped. */
+/* A sample's bytes, with a line's end and the escape itself escaped */
+static size_t put_sample(char *out, size_t at, int16_t v)
+{
+    const uint8_t *const p = (const uint8_t *)&v;
+    int k;
+    for (k = 0; k < 2; ++k) {
+        if (p[k] == '\n' || p[k] == 0x7D) {
+            out[at++] = 0x7D;
+            out[at++] = (char)(p[k] ^ 0x20);
+        } else {
+            out[at++] = (char)p[k];
+        }
+    }
+    return at;
+}
+
+/* Sound as an event of the server's: its format in lines, then the samples. With
+ * the user's balance there are two channels, each as loud as the engine's own
+ * device makes it on Windows. */
 static void send_samples(const int16_t *pcm, int32_t n)
 {
-    static char out[256 + 4 * SEND_SAMPLES];
+    static char out[256 + 8 * SEND_SAMPLES];
+    const int balance = sd_settings_always()->balance;
+    const int left = balance > 0 ? 100 - balance : 100, right = balance < 0 ? 100 + balance : 100;
     while (n > 0 && !stopping()) {
         const int32_t part = n > g_most ? g_most : n;
-        const uint8_t *p = (const uint8_t *)pcm, *const end = p + part * 2;
         const uint16_t one = 1;
+        int32_t k;
         size_t at = (size_t)snprintf(out, 256,
-                                     "705-bits=16\n705-num_channels=1\n705-sample_rate=%u\n705-num_samples=%d\n"
+                                     "705-bits=16\n705-num_channels=%d\n705-sample_rate=%u\n705-num_samples=%d\n"
                                      "705-big_endian=%d\n705-AUDIO",
-                                     (unsigned)g.rate, (int)part, *(const uint8_t *)&one ? 0 : 1);
+                                     balance ? 2 : 1, (unsigned)g.rate, (int)part, *(const uint8_t *)&one ? 0 : 1);
         out[at++] = 0;
-        for (; p < end; ++p) {
-            if (*p == '\n' || *p == 0x7D) {
-                out[at++] = 0x7D;
-                out[at++] = (char)(*p ^ 0x20);
+        for (k = 0; k < part; ++k) {
+            if (!balance) {
+                at = put_sample(out, at, pcm[k]);
             } else {
-                out[at++] = (char)*p;
+                at = put_sample(out, at, (int16_t)(pcm[k] * left / 100));
+                at = put_sample(out, at, (int16_t)(pcm[k] * right / 100));
             }
         }
         memcpy(out + at, "\n705 AUDIO\n", 11);
@@ -278,7 +297,9 @@ static ending release(int32_t most)
     return e;
 }
 
-static int is_silence(int16_t v) { return v <= SILENCE && v >= -SILENCE; }
+static int32_t g_silence; /* a sample no louder than this is silence, at the message's volume */
+
+static int is_silence(int16_t v) { return v <= g_silence && v >= -g_silence; }
 
 /* Sound of the message's from the engine: what is silence at its end is held
  * back, and what is silence before the first sound is not sent at all. */
@@ -329,6 +350,7 @@ static ending say(const sd_utterance *u)
     int end_seen = 0, started = 0, audible = 0, idle_ms = 0;
 
     g_most = FIRST_SAMPLES;
+    g_silence = SILENCE * u->volume / 100;
     g_held.count = g_held.n_actions = 0;
     for (;;) {
         ending e = GOING_ON;
@@ -357,7 +379,7 @@ static ending say(const sd_utterance *u)
                 started = 1; /* a message shorter than what is waited for */
             } else if (end_seen || idle_ms >= LOST_MS) {
                 pthread_mutex_unlock(&g.lock);
-                e = release(samples_in(TAIL_MS));
+                e = release(sd_settings_always()->own_pause ? g_held.count : samples_in(TAIL_MS));
                 return e == GOING_ON ? ENDED : e;
             }
         }
@@ -439,6 +461,7 @@ static const char *engine_open(void)
     if (folder) oo_linux_make_folder(folder);
     lock = oo_linux_lock(folder);
     sd_files_before();
+    sd_settings_load();
     r = oo_tts_open(&g.channel, METHOD_CALLBACK, on_audio);
     sd_files_after();
     oo_linux_unlock(lock);

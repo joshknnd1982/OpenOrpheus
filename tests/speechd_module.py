@@ -179,7 +179,8 @@ class Module:
                     data.append(part[0] ^ 0x20)
                     data += part[1:]
                 n = int(fields[b'num_samples'])
-                if len(data) != 2 * n or fields[b'bits'] != b'16' or fields[b'num_channels'] != b'1':
+                self.channels = int(fields[b'num_channels'])
+                if len(data) != 2 * n * self.channels or fields[b'bits'] != b'16' or self.channels not in (1, 2):
                     out.append((t, 'BAD AUDIO', f'{len(data)} bytes for {n} samples'))
                 rate = int(fields[b'sample_rate'])
                 pcm.frombytes(bytes(data))
@@ -288,6 +289,35 @@ def test_languages(all_voices, voices, say):
     measured('first sound of a voice just chosen', first)
 
 
+def test_ssml(sound):
+    """What a program changes inside a message."""
+    text = 'One two three.'
+    plain = sound(text)
+    for change in ("prosody rate='200%'", "prosody pitch='+50%'", "prosody pitch='x-low'", "prosody volume='50'",
+                   "prosody range='x-low'", "voice name='Lucy'"):
+        got = sound(f"<{change}>{text}</{change.split()[0]}>")
+        check(f'<{change}>', difference(plain, got) > 0.2, f'{difference(plain, got):.3f} apart')
+    check('  as before after it', sound(text) == plain)
+
+
+def test_silence(module, env, sound):
+    """Only silence is cut at a message's ends: not a soft sound that it begins or ends with."""
+    library = os.path.join(os.path.dirname(os.path.abspath(module)), 'libopenorpheus.so')
+    if not os.path.exists(library):
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        for voice in ('Brad', 'Lucy', 'Brad Compact', 'Synthetic Dave', 'Synthetic Andy'):
+            for text in ('Fish.', 'He.', 'Thin.', 'Sheep.', 'Half.', 'Cat.', 'With.', 'This.', 'Apple.'):
+                p = subprocess.run([sys.executable, '-c', LIBRARY, library, voice, text], capture_output=True, timeout=60,
+                                   env=dict(env, XDG_CONFIG_HOME=folder))
+                raw = array.array('h', p.stdout)
+                line = []
+                for level in (0, 1, 2, 4, 8, 16, 31, 64, 128):
+                    loud = [k for k, v in enumerate(raw) if abs(v) > level]
+                    line.append(f'{level}: {loud[0] / 22.05:.1f} {loud[-1] / 22.05:.1f}')
+                print(f'silence {voice}, {text} {len(raw) / 22.05:.0f} ms; ' + '; '.join(line))
+
+
 def test_times(m, say, long_text):
     """How soon a message is heard, ends and stops, and what is sent of silence."""
     sizes, tails, sets, late = [], [], [], []
@@ -343,7 +373,12 @@ def test_settings(module, env, home, everybody, m, say, sound):
     c, out, err = run(module, env, '--options')
     check('--options', c == 0 and not err and out.splitlines() == [
         'SampleRate\twords\t0\t4\t3\t8000,11025,16000,22050,44100', 'SoundEffectsVolume\tnumber\t0\t100\t40\t',
-        'ExactSynthesis\twords\t0\t1\t0\tno,yes'], repr(out))
+        'ExactSynthesis\twords\t0\t1\t0\tno,yes', 'WordPause\tnumber\t0\t1000\t0\t',
+        'PhrasePause\tnumber\t0\t2000\t250\t', 'BassLift\tnumber\t-100\t100\t0\t',
+        'HighLift\tnumber\t-100\t100\t0\t', 'Balance\tnumber\t-100\t100\t0\t',
+        'SkimReadingLevel\tnumber\t0\t8\t0\t',
+        'Spelling\twords\t0\t6\t0\tnothing,digits,blanks,signs,stops,punctuation,everything',
+        'Anomalies\twords\t0\t1\t1\tno,yes', 'Exceptions\twords\t0\t1\t1\tno,yes'], repr(out))
     text = 'Hello there, this is a test.'
     before, again = sound(text), sound(text)
     noise = difference(before, again)
@@ -359,7 +394,7 @@ def test_settings(module, env, home, everybody, m, say, sound):
             check('SET after a change', False, str(r))
 
     out = expect(module, env, ('--settings',), 0, 'SampleRate is 22050.')
-    check('  a line for each setting', len(out.splitlines()) == 3, f'{len(out.splitlines())} lines')
+    check('  a line for each setting', len(out.splitlines()) == 12, f'{len(out.splitlines())} lines')
     expect(module, env, ('--settings', '--help'), 0, 'openorpheus-settings SETTING VALUE')
     for value in ('8000', '11025', '16000', '44100', '22050'):
         change('SampleRate', value, out=f'SampleRate is {value}.')
@@ -413,6 +448,55 @@ def test_settings(module, env, home, everybody, m, say, sound):
     change('ExactSynthesis', 'maybe', code=2, err='ExactSynthesis can be no or yes.')
     change('Speed', code=2, err='There is no setting called Speed.')
     change('--reset')
+
+    # what goes with each message: each value heard, and gone again with the default
+    text = 'Dr. Smith paid $12.50 for 3 books, twice: that was a good price for the old man (see page 45).'
+    before = sound(text)
+    for name, values in (('WordPause', ('100', '1000')), ('PhrasePause', ('0', '1000', '2000')),
+                         ('BassLift', ('-100', '50', '100')), ('HighLift', ('-100', '50', '100')),
+                         ('SkimReadingLevel', ('1', '4', '8')), ('Anomalies', ('no',)),
+                         ('Spelling', ('digits', 'blanks', 'signs', 'stops', 'punctuation', 'everything'))):
+        sounds = {'default': before}
+        for value in values:
+            change(name, value, out=f'{name} is {value}.')
+            got = sound(text)
+            same = [v for v, s in sounds.items() if difference(s, got) < 0.01]
+            check(f'  {name} {value} is heard', not same, f'{len(got) / 22050:.2f} s, ' + (
+                f'the same as {same}' if same else f"{difference(before, got):.3f} apart"))
+            sounds[value] = got
+        change(name, 'default')
+        check(f'  {name} is as before', sound(text) == before)
+    rule = ('--exceptions', 'en-US', '--add', 'books', 'apples')
+    expect(module, env, rule, 0)
+    said = sound(text)
+    change('Exceptions', 'no', out='Exceptions is no.')
+    check('  Exceptions no leaves them out', said != before and sound(text) == before)
+    change('Exceptions', 'default')
+    expect(module, env, ('--exceptions', 'en-US', '--remove', 'books'), 0)
+    for value, left, right in (('50', 50, 100), ('-100', 100, 0)):
+        change('Balance', value, out=f'Balance is {value}.')
+        got = sound(text)
+        check(f'  Balance {value} is heard', m.channels == 2 and
+              list(got[::2]) == [int(v * left / 100) for v in before] and
+              list(got[1::2]) == [int(v * right / 100) for v in before], f'{m.channels} channels, {len(got) // 2} samples')
+    change('Balance', 'default')
+    check('  one channel again', sound(text) == before and m.channels == 1)
+    change('PhrasePause', '1000')
+    got = sound('One.')
+    check('  the pause is there after a message too', 900 <= 1000 * trailing_silence(got) / 22050 <= 1300,
+          f'{1000 * trailing_silence(got) / 22050:.0f} ms')
+    change('PhrasePause', '2001', code=2, err='PhrasePause can be a number from 0 to 2000.')
+    change('BassLift', '-101', code=2, err='BassLift can be a number from -100 to 100.')
+    change('Spelling', 'letters', code=2, err='Spelling can be nothing, digits,')
+    change('--reset')
+    skimmed = {}
+    for tag, sentence in SENTENCES.items():
+        skimmed[tag] = [len(sound(sentence, language=tag, synthesis_voice='NULL')) / 22050]
+    change('SkimReadingLevel', '8')
+    for tag, sentence in SENTENCES.items():
+        skimmed[tag].append(len(sound(sentence, language=tag, synthesis_voice='NULL')) / 22050)
+    change('--reset')
+    print('SkimReadingLevel 8: ' + ', '.join(f'{tag} {a:.2f} {b:.2f}' for tag, (a, b) in skimmed.items()))
     os.unlink(own)
     m.set()
     measured('SET after a change, with the engine started again', changes)
@@ -533,6 +617,11 @@ def test_exceptions(module, env, home, sound):
     check('  phonemes are heard', not like(got, before['zor']) and abs(len(got) - len(sound('hello'))) < 0.15 * len(got),
           f"{difference(got, sound('hello')):.3f} from hello")
     command('en-US', '--add', 'zor', 'banana', code=2, err='has a pronunciation already')
+    command('en-US', '--phonemes', 'photographer', out='_')
+    was = sound('photographer')
+    command('en-US', '--add', 'ographer', '_AA_G_R_A_F_ER', 'end', out="OGRAPHER, at a word's end, is said _AA_G_R_A_F_ER")
+    check('  a part of a word in phonemes', difference(sound('photographer'), was) > 0.1)
+    command('en-US', '--remove', 'ographer')
     command('en-US', '--add', 'zor', 'apple', 'anywhere')
     command('en-US', '--remove', 'zor', code=2, err='ZOR has 2 pronunciations.')
     command('en-US', '--add', 'glizor', '_CB', out='_CB is no phoneme of US English')
@@ -750,6 +839,8 @@ def main():
     test_library(args.module, env, sound)
     test_languages(all_voices, voices, say)
     test_times(m, say, long_text)
+    test_ssml(sound)
+    test_silence(args.module, env, sound)
     test_settings(args.module, env, home.name, everybody.name, m, say, sound)
     test_voices(args.module, env, voices, sound, say)
     test_exceptions(args.module, env, home.name, sound)

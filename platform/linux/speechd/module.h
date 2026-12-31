@@ -20,12 +20,19 @@ enum {
     P_SPEED = 0,
     P_PITCH = 1,
     P_SPELLING = 2,
+    P_SKIM = 3,
+    P_WORD_PAUSE = 5,
+    P_PHRASE_PAUSE = 6,
     P_VOICE = 7,
     P_VOLUME = 8,
+    P_BALANCE = 9,
+    P_BASS = 10,
+    P_HIGH = 11,
     P_LANGUAGE = 12,
     P_SOUND = 13,
     P_MARK = 14,
     P_EXCEPTIONS = 15,
+    P_ANOMALIES = 16,
     P_PROSODY_SCALE = 17
 };
 
@@ -81,6 +88,9 @@ const sd_voice *sd_voice_choose(const char *language, const char *name, const ch
 /* A voice in another language: the same one there, or that language's default. */
 const sd_voice *sd_voice_in(const sd_voice *v, int language);
 
+/* The voice of a name, in the language when it has one of it; NULL when there is none. */
+const sd_voice *sd_voice_named(const char *name, int language);
+
 /* ---- text.c ---- */
 
 typedef enum sd_type { SD_TEXT, SD_CHAR, SD_KEY, SD_ICON } sd_type;
@@ -112,6 +122,7 @@ typedef struct sd_utterance {
     uint32_t n_params, params_room;
     sd_action *actions; /* in the text's order; the last is SD_END */
     uint32_t n_actions, actions_room;
+    int volume;         /* the lowest it is said with, in percent */
     int failed; /* no memory */
 } sd_utterance;
 
@@ -142,6 +153,22 @@ void sd_speaker_close(void);
 void sd_files_before(void);
 void sd_files_after(void);
 int sd_files_changed(void);
+
+/* ---- settings.c ---- */
+
+/* What the user has set that goes with each message, whatever program it is
+ * from: parameters of the engine's that are not as it has them. */
+typedef struct sd_always {
+    int count;
+    int kinds[8], values[8];
+    int spelling;  /* parameter 2's bits for what is always spelled */
+    int balance;   /* -100 to 100 */
+    int own_pause; /* the pause after a phrase is the user's, and so is the one after a message */
+} sd_always;
+
+/* The files read, as the engine starts; then what they had. */
+void sd_settings_load(void);
+const sd_always *sd_settings_always(void);
 
 /* ---- the commands: settings.c, uservoices.c, exceptions.c ---- */
 

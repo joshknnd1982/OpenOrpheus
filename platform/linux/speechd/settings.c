@@ -7,9 +7,15 @@
  * It says one thing a line, in words, for people who hear it. Its words are
  * those of the settings commands of the same maintainer's other voices.
  *
+ * Beside what the Speech page has there are the parameters of the engine that a
+ * program can give it on Windows and that Speech Dispatcher has no word for: the
+ * pauses, the tone, the balance and what is read how. They go with each message
+ * (sd_settings_always), and only where they are not as the engine has them.
+ *
  * Only what is heard is a setting here. The original's others are left out:
  * its output device and its muting, as Speech Dispatcher plays the sound, and
- * "Speech On/Off", which the original never reads.
+ * "Speech On/Off", which the original never reads; and of the parameters the
+ * interpolation speed, which it never uses.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -42,24 +48,47 @@ typedef struct option {
     const char *const *words;
     const int *values;
     int checked;       /* the engine checks it, and takes none of its settings when one is wrong */
+    int kind;          /* the engine's parameter, for what goes with each message; 0 for the engine's settings */
 } option;
 
 static const char *const YES_NO[] = {"no", "yes"};
 static const int YES_NO_VALUES[] = {0, 1};
 static const char *const RATES[] = {"8000", "11025", "16000", "22050", "44100"};
 static const int RATE_VALUES[] = {8000, 11025, 16000, 22050, 44100};
+/* parameter 2's bits: 1 letters, 2 digits, 4 blanks and commas, 8 signs, 16 what ends a sentence */
+static const char *const SPELLED[] = {"nothing", "digits", "blanks", "signs", "stops", "punctuation", "everything"};
+static const int SPELLED_VALUES[] = {0, 2, 4, 8, 16, 28, 31};
 
 /* `least` and `most` are the places of the first and the last word, and `first`
  * the default one's, for an option of words */
 static const option OPTIONS[] = {
     {"SampleRate", "Sample Rate", "how many samples a second of sound has, more for a clearer sound", 0, 4, 3, RATES,
-     RATE_VALUES, 1},
+     RATE_VALUES, 1, 0},
     {"SoundEffectsVolume", "Sound Effects Volume", "how loud the beep for a capital letter is, in percent", 0, 100, 40,
-     NULL, NULL, 1},
+     NULL, NULL, 1, 0},
     {"ExactSynthesis", "ExactSynthesis", "whether it speaks as the original engine did, without the improvements", 0, 1,
-     0, YES_NO, YES_NO_VALUES, 0},
+     0, YES_NO, YES_NO_VALUES, 0, 0},
+    {"WordPause", "Word Pause", "how long it stops after each word, in milliseconds", 0, 1000, 0, NULL, NULL, 0,
+     P_WORD_PAUSE},
+    {"PhrasePause", "Phrase Pause",
+     "how long it stops at the end of a sentence at the normal speed, in milliseconds, and half as long at a comma", 0,
+     2000, 250, NULL, NULL, 0, P_PHRASE_PAUSE},
+    {"BassLift", "Bass Lift", "how much stronger the low sounds are, in percent, less than 0 for weaker ones", -100, 100,
+     0, NULL, NULL, 0, P_BASS},
+    {"HighLift", "High Lift", "how much stronger the high sounds are, in percent, less than 0 for weaker ones", -100, 100,
+     0, NULL, NULL, 0, P_HIGH},
+    {"Balance", "Balance", "how far to the right it speaks, in percent, less than 0 for the left", -100, 100, 0, NULL,
+     NULL, 0, P_BALANCE},
+    {"SkimReadingLevel", "Skim Reading Level",
+     "how many of the less important words it leaves out, 0 for none and 8 for the most", 0, 8, 0, NULL, NULL, 0, P_SKIM},
+    {"Spelling", "Spelling", "what it always says one at a time or by its name, also when a program does not ask for it",
+     0, 6, 0, SPELLED, SPELLED_VALUES, 0, P_SPELLING},
+    {"Anomalies", "Anomalies", "whether numbers, amounts and abbreviations are read as words, not as single characters",
+     0, 1, 1, YES_NO, YES_NO_VALUES, 0, P_ANOMALIES},
+    {"Exceptions", "Exceptions", "whether your own pronunciations are used", 0, 1, 1, YES_NO, YES_NO_VALUES, 0,
+     P_EXCEPTIONS},
 };
-enum { SAMPLE_RATE, EFFECTS_VOLUME, EXACT, N_OPTIONS };
+enum { SAMPLE_RATE, EFFECTS_VOLUME, EXACT, N_OPTIONS = sizeof OPTIONS / sizeof OPTIONS[0] };
 enum { RATE_44100 = 4 };
 
 enum { EVERYBODY = 1, OWN = 2 }; /* whose file */
@@ -93,22 +122,23 @@ static int text_in(int whose, const char *name, char *out, size_t size)
 
 /* A setting's value as the engine reads it: its number, or its word's place.
  * `whose` is EVERYBODY for their file alone, or both for the two together. */
-enum { NOT_SET = -1, WRONG = -2 };
+enum { NOT_SET = -100000, WRONG = -100001 }; /* below any value */
 
 static int value_read(int whose, const option *o)
 {
     char text[512], *end;
-    unsigned long n;
+    long n;
     int k;
     if (!((whose & OWN) && text_in(OWN, o->line, text, sizeof text)) &&
         !((whose & EVERYBODY) && text_in(EVERYBODY, o->line, text, sizeof text)))
         return NOT_SET;
-    n = strtoul(text, &end, 0);
-    if (end == text || *end || n > 0xFFFF) return NOT_SET; /* the engine passes over what is no number */
-    if (o == &OPTIONS[EXACT]) return n != 0;
-    if (!o->words) return n <= (unsigned long)o->most ? (int)n : WRONG;
+    n = strtol(text, &end, 0);
+    if (end == text || *end || n > 0xFFFF || n < (o->least < 0 ? -0xFFFF : 0))
+        return NOT_SET; /* the engine passes over what is no number */
+    if (o->words == YES_NO) return n != 0;
+    if (!o->words) return n >= o->least && n <= o->most ? (int)n : WRONG;
     for (k = o->least; k <= o->most; ++k)
-        if ((unsigned long)o->values[k] == n) return k;
+        if (o->values[k] == n) return k;
     return WRONG;
 }
 
@@ -124,8 +154,35 @@ static int any_wrong(int whose)
 static int value_now(int whose, const option *o)
 {
     const int v = value_read(whose, o);
-    return v < 0 || (o->checked && any_wrong(whose)) ? o->first : v;
+    return v <= NOT_SET || (o->checked && any_wrong(whose)) ? o->first : v;
 }
+
+/* ---- what goes with each message ---- */
+
+static sd_always g_always;
+
+void sd_settings_load(void)
+{
+    int k;
+    memset(&g_always, 0, sizeof g_always);
+    for (k = 0; k < N_OPTIONS; ++k) {
+        const option *const o = &OPTIONS[k];
+        const int now = o->kind ? value_now(EVERYBODY | OWN, o) : o->first;
+        const int value = o->values ? o->values[now] : now;
+        if (now == o->first) continue;
+        if (o->kind == P_SPELLING) {
+            g_always.spelling = value; /* what a program has spelled goes with it (text.c) */
+        } else if (o->kind == P_BALANCE) {
+            g_always.balance = value; /* the module's to do, as the engine's device does it on Windows (speaker.c) */
+        } else {
+            if (o->kind == P_PHRASE_PAUSE) g_always.own_pause = 1;
+            g_always.kinds[g_always.count] = o->kind;
+            g_always.values[g_always.count++] = value;
+        }
+    }
+}
+
+const sd_always *sd_settings_always(void) { return &g_always; }
 
 /* One setting's line in a file changed, or taken out (value NULL), or every
  * setting's (name NULL); whatever else is in the file stays. 0, or 1 when it
@@ -213,11 +270,17 @@ static void tell(int whose, const option *o)
 static void tell_wrong(int whose)
 {
     int k;
-    for (k = 0; k < N_OPTIONS; ++k)
-        if (OPTIONS[k].checked && value_read(whose, &OPTIONS[k]) == WRONG)
+    for (k = 0; k < N_OPTIONS; ++k) {
+        if (value_read(whose, &OPTIONS[k]) != WRONG) continue;
+        if (OPTIONS[k].checked)
             printf("The settings file has a value that %s cannot have, so the engine takes neither SampleRate nor "
                    "SoundEffectsVolume from it. Change %s to put that right.\n",
                    OPTIONS[k].name, OPTIONS[k].name);
+        else
+            printf("The settings file has a value that %s cannot have, so it is as it was at first. Change it to put "
+                   "that right.\n",
+                   OPTIONS[k].name);
+    }
 }
 
 static int usage(void)

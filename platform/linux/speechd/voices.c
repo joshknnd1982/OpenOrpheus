@@ -367,6 +367,12 @@ static const sd_voice *named(const char *name, int language)
     return NULL;
 }
 
+const sd_voice *sd_voice_named(const char *name, int language)
+{
+    const sd_voice *const v = named(name, language);
+    return v ? v : named(name, 0);
+}
+
 const sd_voice *sd_voice_in(const sd_voice *v, int language)
 {
     const sd_voice *same;

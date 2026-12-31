@@ -22,6 +22,9 @@ void sd_send(const char *format, ...) { (void)format; }
 void sd_send_bytes(const void *data, size_t n) { (void)data; (void)n; }
 void sd_log(const char *format, ...) { (void)format; }
 
+static sd_always g_always; /* the user's settings.conf, as if */
+const sd_always *sd_settings_always(void) { return &g_always; }
+
 static int g_failed, g_checks;
 
 static uint32_t OO_STDCALL no_audio(uint32_t channel, int16_t *pcm, uint32_t n, oo_mark *marks, uint32_t n_marks)
@@ -224,7 +227,20 @@ int main(void)
     message(SD_TEXT, "<speak>a <say-as interpret-as='characters'>cat</say-as> b</speak>",
             "a <2=3>cat<2=0> b<14=100>[end]", NULL);
     message(SD_TEXT, "<speak><p><emphasis>One</emphasis> <prosody rate='2'>two</prosody></p></speak>",
-            "One two<14=100>[end]", NULL);
+            "One <0=200>two<0=100><14=100>[end]", NULL);
+    message(SD_TEXT, "<speak>a<prosody rate='fast' volume='50'>b<prosody rate='-50%'>c</prosody></prosody>d</speak>",
+            "a<0=150><8=50>b<0=75>c<0=150><0=100><8=100>d<14=100>[end]", NULL);
+    message(SD_TEXT, "<speak>a<prosody pitch='500Hz' rate='80%'/><prosody rate='quick' volume='loud'>b</prosody></speak>",
+            "a<8=100>b<8=100><14=100>[end]", NULL);
+    message(SD_TEXT, "<speak>a<voice name='Nobody'>b</voice><voice name='synthetic dave'>c</voice></speak>",
+            "abc<14=100>[end]", NULL);
+    g_always.count = 1;
+    g_always.kinds[0] = P_BASS;
+    g_always.values[0] = 50;
+    g_always.spelling = 2;
+    message(SD_TEXT, "<speak>a <say-as interpret-as='characters'>cat</say-as> b</speak>",
+            "<10=50>a <2=3>cat<2=2> b<14=100>[end]", NULL);
+    memset(&g_always, 0, sizeof g_always);
     message(SD_TEXT, "<speak>One\r\ntwo\n\nthree\tfour</speak>", "One two \nthree four<14=100>[end]", NULL);
     message(SD_TEXT, "<speak>\xF0\x9F\x98\x80 \xC3\xB1 \xFF</speak>", "\xF0\x9F\x98\x80 \xC3\xB1 \xC3\xBF<14=100>[end]", NULL);
     message(SD_TEXT, "<speak>cat</speak>", "<2=3>cat<14=100>[end]", spelled);
