@@ -28,6 +28,12 @@ int oo_channel_flush(oo_channel *ch);
  * when speech stops. (0x23407170) */
 int oo_channel_deliver(oo_channel *ch);
 
+/* OpenOrpheus's own: the first buffer handed over after a silence is full with
+ * this many samples (173 to 1378, any other number for the original's 1379), so
+ * that a client that plays the sound as it comes has its start sooner. The
+ * samples are the same, and so is every other buffer's size. */
+void oo_output_first_buffer(int32_t samples);
+
 /* 1 while text, units or samples remain to be processed. (0x23406DF0) */
 int oo_channel_more_pending(const oo_channel *ch);
 

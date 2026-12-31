@@ -296,19 +296,50 @@ static int init(void)
     return 0;
 }
 
+/* The commands for a person at a terminal, by the program's first word: their
+ * exit code, or -1 when there is none and the server runs it, whose first word is
+ * a configuration file, of which the module has none (docs/linux.md). */
+static int command(int argc, char **argv)
+{
+    static const struct {
+        const char *name;
+        int (*run)(int argc, char **argv);
+    } commands[] = {{"--settings", sd_settings_command},
+                    {"--voices", sd_voices_command},
+                    {"--exceptions", sd_exceptions_command}};
+    size_t k;
+    if (argc < 2) return -1;
+    for (k = 0; k < sizeof commands / sizeof commands[0]; ++k)
+        if (!strcmp(argv[1], commands[k].name)) return commands[k].run(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "--options")) return sd_options_command();
+    if (strcmp(argv[1], "--help") && strcmp(argv[1], "-h")) return -1;
+    printf("This is OpenOrpheus's output module for Speech Dispatcher, which runs it: spd-say -o openorpheus Hello\n"
+           "sd_openorpheus --settings      the engine's settings: openorpheus-settings --help tells more\n"
+           "sd_openorpheus --options       the settings for a program, a line each: name, kind, least, most, first "
+           "and words\n"
+           "sd_openorpheus --voices        voices of your own: openorpheus-voices --help tells more\n"
+           "sd_openorpheus --exceptions    your own pronunciations: openorpheus-exceptions --help tells more\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     static text line;
-    int ready = 0;
-    (void)argc;
-    (void)argv; /* its configuration file, of which it has none (docs/linux.md) */
+    int ready = 0, code;
 
     signal(SIGPIPE, SIG_IGN);
     /* which letters are capitals: the C library's tables, not the user's locale */
     if (!setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "C.utf8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
         setlocale(LC_CTYPE, "");
+    code = command(argc, argv);
+    if (code >= 0) {
+        /* what it said must have got there: a full disk is no success */
+        if (fflush(stdout) || ferror(stdout)) return 1;
+        return code;
+    }
     if (isatty(STDIN_FILENO)) {
-        printf("This is OpenOrpheus's output module for Speech Dispatcher, which runs it: spd-say -o openorpheus Hello\n");
+        printf("This is OpenOrpheus's output module for Speech Dispatcher, which runs it: spd-say -o openorpheus Hello\n"
+               "sd_openorpheus --help tells about its commands.\n");
         return 0;
     }
 
@@ -340,12 +371,15 @@ int main(int argc, char **argv)
         } else if (!strcmp(s, "PAUSE")) {
             sd_speaker_pause();
         } else if (!strcmp(s, "SET")) {
+            /* the server's before each message: what the user changed is heard in it */
+            sd_speaker_renew();
             r = settings("203 OK RECEIVING SETTINGS", "203 OK SETTINGS RECEIVED", setting);
         } else if (!strcmp(s, "AUDIO")) {
             r = settings("207 OK RECEIVING AUDIO SETTINGS", "203 OK AUDIO INITIALIZED", audio_setting);
         } else if (!strcmp(s, "LOGLEVEL")) {
             r = settings("207 OK RECEIVING LOGLEVEL SETTINGS", "203 OK LOGLEVEL SET", any_setting);
         } else if (!strncmp(s, "LIST VOICES", 11)) {
+            sd_speaker_renew();
             list_voices(s + 11);
         } else if (!strncmp(s, "DEBUG ", 6)) {
             debug(s + 6);

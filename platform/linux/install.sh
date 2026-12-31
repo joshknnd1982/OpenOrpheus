@@ -27,7 +27,7 @@ fail() {
 
 here=$(cd "$(dirname "$0")" && pwd)
 
-# Where Speech Dispatcher looks for modules, and where the voices go.
+# Where Speech Dispatcher looks for modules, and where the voices and the commands go.
 if [ $system = 1 ]; then
     modules=$(pkg-config --variable=modulebindir speech-dispatcher 2>/dev/null || true)
     if [ -z "$modules" ]; then
@@ -42,16 +42,19 @@ if [ $system = 1 ]; then
     fi
     [ -n "$modules" ] || fail "Speech Dispatcher's folder of modules was not found. Is Speech Dispatcher installed?"
     share=/usr/local/share/openorpheus
+    commands=/usr/local/bin
     [ "$(id -u)" = 0 ] || fail "To install for everyone, run it as root: sudo ./install.sh --system"
 else
     [ "$(id -u)" != 0 ] || fail "Run it as yourself, without sudo, or for everyone with: sudo ./install.sh --system"
     data=${XDG_DATA_HOME:-$HOME/.local/share}
     modules=$(dirname "$data")/libexec/speech-dispatcher-modules
     share=$data/openorpheus
+    commands=$(dirname "$data")/bin
 fi
 
 if [ $uninstall = 1 ]; then
     rm -f "$modules/sd_openorpheus"
+    for c in settings voices exceptions; do rm -f "$commands/openorpheus-$c"; done
     rm -rf "$share"
     echo "OpenOrpheus was removed. Your settings are still in ${XDG_CONFIG_HOME:-$HOME/.config}/openorpheus."
     exit 0
@@ -92,10 +95,20 @@ mv "$share.new" "$share"
 cp "$program" "$modules/.sd_openorpheus.new"
 chmod 755 "$modules/.sd_openorpheus.new"
 mv -f "$modules/.sd_openorpheus.new" "$modules/sd_openorpheus"
+mkdir -p "$commands"
+for c in settings voices exceptions; do
+    printf '#!/bin/sh\nexec "%s" --%s "$@"\n' "$modules/sd_openorpheus" "$c" > "$commands/openorpheus-$c"
+    chmod 755 "$commands/openorpheus-$c"
+done
 
 echo "OpenOrpheus is installed. Speech Dispatcher finds it the next time it starts: log out and in again."
 echo "To try it then: spd-say -o openorpheus Hello"
 echo "In Orca's preferences, choose openorpheus as the speech synthesizer."
+echo "Its commands are openorpheus-settings, openorpheus-voices and openorpheus-exceptions: each tells more with --help."
+case :$PATH: in
+*":$commands:"*) ;;
+*) echo "They are in $commands, which your terminal finds after you log in again, or else by the whole name." ;;
+esac
 
 # A configuration that lists its modules leaves the others out.
 for conf in "${XDG_CONFIG_HOME:-$HOME/.config}/speech-dispatcher/speechd.conf" /etc/speech-dispatcher/speechd.conf; do

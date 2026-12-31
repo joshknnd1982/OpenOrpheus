@@ -28,11 +28,33 @@ const char *oo_linux_data_folder(void);
  * home. Not made here. */
 const char *oo_linux_user_folder(void);
 
+/* The folder of the settings for everyone who uses the computer:
+ * /etc/openorpheus, or the one the environment variable OPENORPHEUS_ETC names.
+ * Not made here. */
+const char *oo_linux_system_folder(void);
+
+/* A folder made, with those above it that are missing: 1 when it is there. */
+int oo_linux_make_folder(const char *path);
+
+/* A folder's files kept from changing by another of OpenOrpheus's programs, by a
+ * lock on a file in it: what oo_linux_unlock takes, or -1 when there is no lock
+ * to be had (the folder cannot be written, or two seconds went by). */
+int oo_linux_lock(const char *folder);
+void oo_linux_unlock(int lock);
+
 /* The file this code is in: the program, or libopenorpheus.so. */
 const char *oo_linux_module_file(void);
 
-/* The settings file read again at the next question (files.c). */
+/* A setting by the name it has in settings.conf, the user's file before the
+ * system's: 0 when neither has it. The files are read at the first question. */
+int oo_linux_setting(const char *name, char value[80]);
+
+/* The settings files read again at the next question (files.c). */
 void oo_linux_settings_forget(void);
+
+/* A line of settings.conf, changed in place, as its name and value: 0 when it is
+ * neither, a comment or an empty line. */
+int oo_linux_settings_line(char *line, char **name, char **value);
 
 /* 1 while the engine's thread runs (linux.c). */
 int oo_linux_engine_running(void);

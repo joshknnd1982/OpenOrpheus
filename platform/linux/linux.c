@@ -11,7 +11,6 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +26,9 @@
 
 /* ---- memory, time ---- */
 
-void *oo_plat_new(uint32_t size) { return malloc(size); }
+/* Cleared, though the engine does not count on it: the lists of voices it writes
+ * are then the same whenever the voices are (oo_plat_close, files.c). */
+void *oo_plat_new(uint32_t size) { return calloc(1, size ? size : 1); }
 void *oo_plat_malloc(uint32_t size) { return malloc(size); }
 void *oo_plat_realloc(void *p, uint32_t size) { return realloc(p, size); }
 void oo_plat_free(void *p) { free(p); }
@@ -41,23 +42,6 @@ uint32_t oo_plat_ticks(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint32_t)((uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000);
-}
-
-/* Other threads' work is seen after a sleep: the engine waits for its flags
- * so, reading them plainly, as Windows's x86 allows it. */
-void oo_plat_sleep(uint32_t ms)
-{
-    struct timespec t;
-    t.tv_sec = ms / 1000;
-    t.tv_nsec = (long)(ms % 1000) * 1000000;
-    while (nanosleep(&t, &t) && errno == EINTR) {
-    }
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-}
-
-void oo_plat_exchange(volatile int32_t *target, int32_t value)
-{
-    __atomic_exchange_n(target, value, __ATOMIC_SEQ_CST);
 }
 
 void oo_plat_debug(const char *text) { (void)text; }
@@ -85,6 +69,47 @@ static int condition_init(pthread_cond_t *c)
     r = pthread_cond_init(c, &a);
     pthread_condattr_destroy(&a);
     return r;
+}
+
+/* The engine sleeps only to wait for a flag of another thread's, some
+ * milliseconds at a time, and reads it plainly, as Windows's x86 allows it. The
+ * flags are changed by oo_plat_exchange, which here ends the sleep, so that a
+ * start, a stop and an end take no longer than the other thread does. */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    int ready;
+    uint32_t count;
+} g_flags = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+/* with the lock */
+static void flags_ready(void)
+{
+    if (!g_flags.ready) condition_init(&g_flags.changed);
+    g_flags.ready = 1;
+}
+
+void oo_plat_sleep(uint32_t ms)
+{
+    static _Thread_local uint32_t seen;
+    const struct timespec until = from_now(ms);
+    pthread_mutex_lock(&g_flags.lock);
+    flags_ready();
+    while (seen == g_flags.count)
+        if (pthread_cond_timedwait(&g_flags.changed, &g_flags.lock, &until)) break;
+    seen = g_flags.count;
+    pthread_mutex_unlock(&g_flags.lock);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+void oo_plat_exchange(volatile int32_t *target, int32_t value)
+{
+    __atomic_exchange_n(target, value, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&g_flags.lock);
+    flags_ready();
+    ++g_flags.count;
+    pthread_cond_broadcast(&g_flags.changed);
+    pthread_mutex_unlock(&g_flags.lock);
 }
 
 /* ---- locks ---- */

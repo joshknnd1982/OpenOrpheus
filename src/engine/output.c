@@ -13,6 +13,9 @@
 #include "engine/doubled.h"
 #include "platform.h"
 
+/* The room there is for an utterance's first block, and after it */
+enum { FIRST_BLOCK = 172, LATER_BLOCKS = 1379 };
+
 /* An utterance's first block must fit in 172 samples, and the limit grows to
  * 1379 only once a block is taken. The first block is half a pitch period, so
  * with a pitch below 64 Hz (at 22050 Hz) it is longer, and the original refuses
@@ -24,6 +27,15 @@ static int takes_long_block(const oo_channel *ch, int32_t n)
     if (ch->out_count != 0 || n > OO_OUT_CAPACITY || oo_plat_exact_synthesis()) return 0;
     OO_COVER("channel_emit/long");
     return 1;
+}
+
+/* OpenOrpheus's own: the sound in the first buffer of what is said after a
+ * silence, 0 for the original's (output.h). */
+static int32_t g_first_buffer;
+
+void oo_output_first_buffer(int32_t samples)
+{
+    g_first_buffer = samples > FIRST_BLOCK && samples < LATER_BLOCKS ? samples : 0;
 }
 
 /* A3s.dll 0x23406AA0 */
@@ -53,7 +65,10 @@ int oo_channel_emit(oo_channel *ch, const int16_t *in, int32_t n)
         ch->mark_count = m + 1;
     }
     ch->pending_count = 0;
-    ch->capacity = 1379;
+    if (ch->capacity == FIRST_BLOCK && g_first_buffer)
+        ch->capacity = g_first_buffer;
+    else if (ch->capacity != g_first_buffer)
+        ch->capacity = LATER_BLOCKS;
 
     if ((uint32_t)vol == 0) {
         for (; n; --n) ch->out[ch->out_count++] = 0;
@@ -81,6 +96,7 @@ static int taken(oo_channel *ch)
 {
     ch->out_count = 0;
     ch->mark_count = 0;
+    if (ch->capacity == g_first_buffer) ch->capacity = LATER_BLOCKS;
     return 1;
 }
 

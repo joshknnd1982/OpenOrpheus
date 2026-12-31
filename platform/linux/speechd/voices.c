@@ -22,45 +22,53 @@
 #define FIRST_VOICE 0x0200   /* the first formant voice (0 in Finnish) */
 #define SECOND_VOICE 0x2000  /* the second */
 #define OWN_VOICE 0x8000     /* from here on, voices a user made */
+#define OLDEST_CHILD 2       /* a voice's age: 0 a baby, 1 a toddler, 2 a child; every installed voice is an adult, 4 */
 
 /* Each language's tag with the country most of its speakers' systems name, by
- * which clients match a voice to the system's language, and its words. */
+ * which clients match a voice to the system's language, its name in English and
+ * its words. */
 static const struct {
     int language;
-    const char *tag;
+    const char *tag, *name;
     sd_words words;
 } LANGUAGES[] = {
-    {1, "en-US", {"capital", 0, "space"}},
-    {30, "el-GR", {"κεφαλαίο", 0, "κενό"}},
-    {31, "nl-NL", {"hoofdletter", 0, "spatie"}},
-    {33, "fr-FR", {"majuscule", 1, "espace"}},
-    {34, "es-ES", {"mayúscula", 1, "espacio"}},
-    {36, "hu-HU", {"nagy", 0, "szóköz"}},
-    {38, "hr-HR", {"veliko", 0, "razmak"}},
-    {39, "it-IT", {"maiuscola", 1, "spazio"}},
-    {40, "ro-RO", {"majusculă", 1, "spațiu"}},
-    {42, "cs-CZ", {"velké", 0, "mezera"}},
-    {44, "en-GB", {"capital", 0, "space"}},
-    {45, "da-DK", {"stort", 0, "mellemrum"}},
-    {46, "sv-SE", {"stort", 0, "mellanslag"}},
-    {47, "nb-NO", {"stor", 0, "mellomrom"}},
-    {48, "pl-PL", {"wielkie", 0, "spacja"}},
-    {49, "de-DE", {"groß", 0, "Leerzeichen"}},
-    {52, "es-419", {"mayúscula", 1, "espacio"}},
-    {55, "pt-BR", {"maiúscula", 1, "espaço"}},
-    {60, "ms-MY", {"huruf besar", 0, "ruang"}},
-    {86, "zh-CN", {"大写", 0, "空格"}},
-    {91, "hi-IN", {"कैपिटल", 0, "स्पेस"}},
-    {351, "pt-PT", {"maiúscula", 1, "espaço"}},
-    {358, "fi-FI", {"iso", 0, "välilyönti"}},
-    {370, "lt-LT", {"didžioji", 0, "tarpas"}},
-    {10044, "cy-GB", {"priflythyren", 0, "bwlch"}},
-    {10086, "zh-HK", {"大寫", 0, "空格"}},
+    {1, "en-US", "US English", {"capital", 0, "space"}},
+    {30, "el-GR", "Greek", {"κεφαλαίο", 0, "κενό"}},
+    {31, "nl-NL", "Dutch", {"hoofdletter", 0, "spatie"}},
+    {33, "fr-FR", "French", {"majuscule", 1, "espace"}},
+    {34, "es-ES", "Spanish of Spain", {"mayúscula", 1, "espacio"}},
+    {36, "hu-HU", "Hungarian", {"nagy", 0, "szóköz"}},
+    {38, "hr-HR", "Croatian", {"veliko", 0, "razmak"}},
+    {39, "it-IT", "Italian", {"maiuscola", 1, "spazio"}},
+    {40, "ro-RO", "Romanian", {"majusculă", 1, "spațiu"}},
+    {42, "cs-CZ", "Czech", {"velké", 0, "mezera"}},
+    {44, "en-GB", "UK English", {"capital", 0, "space"}},
+    {45, "da-DK", "Danish", {"stort", 0, "mellemrum"}},
+    {46, "sv-SE", "Swedish", {"stort", 0, "mellanslag"}},
+    {47, "nb-NO", "Norwegian", {"stor", 0, "mellomrom"}},
+    {48, "pl-PL", "Polish", {"wielkie", 0, "spacja"}},
+    {49, "de-DE", "German", {"groß", 0, "Leerzeichen"}},
+    {52, "es-419", "Latin American Spanish", {"mayúscula", 1, "espacio"}},
+    {55, "pt-BR", "Brazilian Portuguese", {"maiúscula", 1, "espaço"}},
+    {60, "ms-MY", "Malay", {"huruf besar", 0, "ruang"}},
+    {86, "zh-CN", "Mandarin", {"大写", 0, "空格"}},
+    {91, "hi-IN", "Hindi", {"कैपिटल", 0, "स्पेस"}},
+    {351, "pt-PT", "European Portuguese", {"maiúscula", 1, "espaço"}},
+    {358, "fi-FI", "Finnish", {"iso", 0, "välilyönti"}},
+    {370, "lt-LT", "Lithuanian", {"didžioji", 0, "tarpas"}},
+    {10044, "cy-GB", "Welsh", {"priflythyren", 0, "bwlch"}},
+    {10086, "zh-HK", "Cantonese", {"大寫", 0, "空格"}},
 };
 enum { N_LANGUAGES = sizeof LANGUAGES / sizeof LANGUAGES[0] };
 
 static sd_voice *g_voices;
 static int g_count, g_languages;
+
+/* The last choice, which a client's next message mostly makes again */
+static struct {
+    char language[64], name[200], type[32];
+    const sd_voice *voice;
+} g_last;
 
 /* ---- the list ---- */
 
@@ -80,6 +88,7 @@ int sd_voices_load(uint32_t channel)
     const oo_language_rec *languages = NULL;
     int32_t n = 0, k;
     g_count = g_languages = 0;
+    g_last.voice = NULL;
     if (oo_tts_get_langs(&n, (const void **)&languages) || !languages) return 0;
     for (k = 0; k < n; ++k) {
         oo_voice_info *infos = NULL;
@@ -101,8 +110,10 @@ int sd_voices_load(uint32_t channel)
             if (!v->kind) v->kind = FIRST_VOICE;
             v->pitch = infos[i].pitch < 50 ? 50 : infos[i].pitch > 500 ? 500 : infos[i].pitch;
             v->prosody = infos[i].prosody_scale < 0 ? 0 : infos[i].prosody_scale > 100 ? 100 : infos[i].prosody_scale;
-            v->is_default = (infos[i].flags & VOICE_DEFAULT) != 0;
+            v->is_default = (infos[i].flags & VOICE_DEFAULT) != 0 && v->kind < OWN_VOICE;
             v->is_female = female(&infos[i], v->language, v->kind);
+            v->gender = infos[i].f88;
+            v->is_child = infos[i].f8A >= 0 && infos[i].f8A <= OLDEST_CHILD;
             if (oo_linux_to_utf8(infos[i].name, v->name, sizeof v->name) <= 0) continue;
             for (p = v->name; *p; ++p)
                 if ((unsigned char)*p < ' ') *p = ' '; /* a tab ends a field of the list */
@@ -117,6 +128,16 @@ int sd_voices_languages(void) { return g_languages; }
 const sd_voice *sd_voices_get(int k) { return k >= 0 && k < g_count ? &g_voices[k] : NULL; }
 
 /* ---- languages ---- */
+
+int sd_language_number(int k) { return k >= 0 && k < N_LANGUAGES ? LANGUAGES[k].language : 0; }
+
+const char *sd_language_name(int language)
+{
+    int k;
+    for (k = 0; k < N_LANGUAGES; ++k)
+        if (LANGUAGES[k].language == language) return LANGUAGES[k].name;
+    return "an unknown language";
+}
 
 const char *sd_language_tag(int language)
 {
@@ -282,28 +303,54 @@ static const sd_voice *first_of(int language, int is_female)
     return NULL;
 }
 
+/* The user's own voices of a gender, 1 a woman's and 2 a man's: the nth, from 0 */
+static const sd_voice *own_of(int language, int gender, int nth)
+{
+    int k;
+    for (k = 0; k < g_count; ++k)
+        if (g_voices[k].language == language && g_voices[k].kind >= OWN_VOICE && g_voices[k].gender == gender &&
+            !g_voices[k].is_child && !nth--)
+            return &g_voices[k];
+    return NULL;
+}
+
+static const sd_voice *child_of(int language, int is_female)
+{
+    int k;
+    for (k = 0; k < g_count; ++k)
+        if (g_voices[k].language == language && g_voices[k].is_child && (g_voices[k].gender == 1) == is_female)
+            return &g_voices[k];
+    return NULL;
+}
+
 /* Speech Dispatcher's kinds. "male1" is what a client that asks for nothing
  * gets, so it is the language's default voice, but for a woman's (UK English's
  * Carol). A woman's voice, where a language has none, is its highest, Orpheus
- * 1's Mike. */
+ * 1's Mike. The user's own voices go before the installed ones for the other
+ * kinds, by the gender and the age the user gave them (uservoices.c). */
 static const sd_voice *of_type(int language, const char *type)
 {
     const sd_voice *v = NULL;
     if (!type) type = "";
     if (!strncasecmp(type, "female", 6)) {
-        v = of_kind(language, 0x1001);
+        if (type[6] == '2' || type[6] == '3') v = own_of(language, 1, type[6] - '2');
+        if (!v) v = of_kind(language, 0x1001);
         if (!v) v = first_of(language, 1);
         if (!v) v = of_kind(language, 0x4007);
     } else if (!strcasecmp(type, "child_female")) {
-        v = of_kind(language, 0x4007);
+        v = child_of(language, 1);
+        if (!v) v = of_kind(language, 0x4007);
     } else if (!strcasecmp(type, "child_male")) {
-        v = of_kind(language, 0x4008);
+        v = child_of(language, 0);
+        if (!v) v = of_kind(language, 0x4008);
     } else if (!strcasecmp(type, "male2")) {
-        v = of_kind(language, SECOND_VOICE);
+        v = own_of(language, 2, 0);
+        if (!v) v = of_kind(language, SECOND_VOICE);
         if (v && v->is_female) v = NULL;
         if (!v) v = of_kind(language, 0x4002);
     } else if (!strcasecmp(type, "male3")) {
-        v = of_kind(language, 0x4001);
+        v = own_of(language, 2, 1);
+        if (!v) v = of_kind(language, 0x4001);
     } else if (!strcasecmp(type, "male1")) {
         v = default_of(language);
         if (v && v->is_female) v = of_kind(language, 0x1000);
@@ -330,15 +377,14 @@ const sd_voice *sd_voice_in(const sd_voice *v, int language)
 
 const sd_voice *sd_voice_choose(const char *language, const char *name, const char *type)
 {
-    static char last_language[64], last_name[200], last_type[32];
-    static const sd_voice *last;
     const int wanted = sd_language_match(language);
     const sd_voice *v = NULL;
     if (!language) language = "";
     if (!name) name = "";
     if (!type) type = "";
     if (name[0]) type = ""; /* a name says it all */
-    if (last && !strcmp(language, last_language) && !strcmp(name, last_name) && !strcmp(type, last_type)) return last;
+    if (g_last.voice && !strcmp(language, g_last.language) && !strcmp(name, g_last.name) && !strcmp(type, g_last.type))
+        return g_last.voice;
     if (name[0]) {
         if (wanted) v = named(name, wanted);
         if (!v) {
@@ -346,13 +392,13 @@ const sd_voice *sd_voice_choose(const char *language, const char *name, const ch
              * what the client changed: the same voice in that language. Otherwise
              * the client asks for the voice, whatever language it left set. */
             v = named(name, 0);
-            if (v && wanted && !strcmp(name, last_name)) v = sd_voice_in(v, wanted);
+            if (v && wanted && !strcmp(name, g_last.name)) v = sd_voice_in(v, wanted);
         }
     }
     if (!v) v = of_type(wanted ? wanted : fallback_language(), type);
-    snprintf(last_language, sizeof last_language, "%s", language);
-    snprintf(last_name, sizeof last_name, "%s", name);
-    snprintf(last_type, sizeof last_type, "%s", type);
-    last = v;
+    snprintf(g_last.language, sizeof g_last.language, "%s", language);
+    snprintf(g_last.name, sizeof g_last.name, "%s", name);
+    snprintf(g_last.type, sizeof g_last.type, "%s", type);
+    g_last.voice = v;
     return v;
 }

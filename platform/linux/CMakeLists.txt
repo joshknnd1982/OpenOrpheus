@@ -20,7 +20,8 @@ target_link_options(openorpheus PRIVATE -Wl,-z,nodelete -Wl,--no-undefined)
 set_target_properties(openorpheus PROPERTIES VERSION 1.1 SOVERSION 1 LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 # The module, one file: the server finds it by its name, sd_openorpheus.
-add_executable(sd_openorpheus speechd/module.c speechd/voices.c speechd/text.c speechd/speaker.c)
+add_executable(sd_openorpheus speechd/module.c speechd/voices.c speechd/text.c speechd/speaker.c speechd/changes.c
+                              speechd/commands.c speechd/settings.c speechd/uservoices.c speechd/exceptions.c)
 target_link_libraries(sd_openorpheus PRIVATE ${OO_LINUX_ENGINE} oo_build_settings)
 set_target_properties(sd_openorpheus PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
@@ -75,7 +76,22 @@ if(NOT DEFINED OO_SPEECHD_MODULES)
 endif()
 message(STATUS "Speech Dispatcher's module goes to ${OO_SPEECHD_MODULES}")
 
+# The times the module's test measured on this computer, if it has run
+install(CODE "
+    if(EXISTS \"${CMAKE_BINARY_DIR}/sd_openorpheus.times.txt\")
+        file(STRINGS \"${CMAKE_BINARY_DIR}/sd_openorpheus.times.txt\" times)
+        foreach(line IN LISTS times)
+            message(STATUS \"Measured: \${line}\")
+        endforeach()
+    endif()")
 install(TARGETS sd_openorpheus RUNTIME DESTINATION ${OO_SPEECHD_MODULES})
+# the module's commands for a person at a terminal, each by a name of its own
+cmake_path(ABSOLUTE_PATH OO_SPEECHD_MODULES BASE_DIRECTORY ${CMAKE_INSTALL_PREFIX} OUTPUT_VARIABLE OO_MODULE_FOLDER)
+foreach(word settings voices exceptions)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openorpheus-${word}
+         "#!/bin/sh\nexec \"${OO_MODULE_FOLDER}/sd_openorpheus\" --${word} \"$@\"\n")
+    install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/openorpheus-${word} DESTINATION ${CMAKE_INSTALL_BINDIR})
+endforeach()
 install(TARGETS openorpheus LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES ${CMAKE_SOURCE_DIR}/include/openorpheus/openorpheus.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/openorpheus)
