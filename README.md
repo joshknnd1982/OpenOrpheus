@@ -279,6 +279,25 @@ The reference corpus has 320 cases, which cover every language and parameter. Wi
 
 The original does its arithmetic on the x87 floating-point unit. The C model of it is verified against the hardware and gives identical results on MSVC x86 and GCC x64, and the C runtime's `exp`, `cos` and `pow` are ported exactly.
 
+## Sona Linux and NixOS
+
+OpenOrpheus speaks on [Sona Linux](https://www.sonalinux.com) and NixOS (64-bit PCs) through Speech Dispatcher, so Linda, Orca and Fenrir can use it.
+
+1. From the release named "Sona Linux and NixOS" on the [releases page](https://github.com/joshknnd1982/OpenOrpheus/releases), download `openorpheus-1.1-unstable-2026-12-24-x86_64-linux.nix-closure.xz` and `openorpheus-1.1-unstable-2026-12-24-x86_64-linux.store-path.txt`.
+2. In a terminal, in the folder with both files:
+
+   ```sh
+   xz -dc openorpheus-1.1-unstable-2026-12-24-x86_64-linux.nix-closure.xz | sudo nix-store --import
+   nix profile add $(cat openorpheus-1.1-unstable-2026-12-24-x86_64-linux.store-path.txt)
+   openorpheus-voice-setup
+   ```
+
+3. Choose the voice in Sona Manager, Speech, or try it: `spd-say -o openorpheus hello`
+
+`openorpheus-voice-setup --remove` takes the voice out again.
+
+To build it yourself instead, in this folder: `nix-build -E 'with import <nixpkgs> { config.allowUnfree = true; }; callPackage ./package.nix { }'`
+
 ## Licence
 
 OpenOrpheus's own code and documents are under the MIT licence (`LICENSE`). Not everything in the repository is OpenOrpheus's own: the numbers and texts taken from the original, its language data and voices, Mandarin's dictionary words (CC BY-SA 4.0), Cantonese's (CC BY 4.0) and the SAPI 5 adapter it builds on are others' work, under their terms. `NOTICE` says which and whose, and `data/NOTICE`, `languages/NOTICE` and `platform/sapi/NOTICE` say more. The NVDA add-on, the SAPI 5 installer and the Linux archive carry the licence and these notices.
